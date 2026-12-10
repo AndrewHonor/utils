@@ -1,4 +1,4 @@
-﻿# ShieldKey_Quick - One-line PowerShell Installer (GitHub channel)
+# ShieldKey_Quick - One-line PowerShell Installer (GitHub channel)
 # Usage:
 #   irm https://raw.githubusercontent.com/AndrewHonor/utils/main/ShieldKey_Quick/install.ps1 | iex
 
