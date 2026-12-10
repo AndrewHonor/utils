@@ -1,0 +1,6 @@
+PySide6-Essentials
+PySide6-Fluent-Widgets
+pyotp
+cryptography
+pillow
+zxing-cpp

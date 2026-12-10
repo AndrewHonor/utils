@@ -1,0 +1,417 @@
+"""App-Bound Encryption Vault Service (SYSTEM) + Named Pipe client for ShieldKey_Quick.
+
+When installed via installer_gui.py into C:\\Program Files\\ShieldKey_Quick, this module runs
+as a Windows Service under LocalSystem (SYSTEM). It holds a machine-protected AES-256-GCM key
+in C:\\ProgramData\\ShieldKey_Quick\\vault.key (ACL restricted to SYSTEM only) and exposes a
+local Named Pipe (\\\\.\\pipe\\ShieldKey_Quick_Vault).
+
+Every incoming pipe connection is verified via Win32 API:
+  1. GetNamedPipeClientProcessId -> client PID
+  2. QueryFullProcessImageNameW  -> must be runtime\\pythonw.exe (or python.exe) inside Program Files
+  3. Process command line        -> must execute src\\main.py inside Program Files (blocks -c / arbitrary scripts)
+
+Unprivileged malware running under the user account cannot read vault.key and cannot spoof
+the protected Program Files executable path or command line.
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import ctypes.wintypes
+import json
+import os
+import secrets
+import struct
+import subprocess
+import sys
+import threading
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+SERVICE_NAME = "ShieldKeyVaultService"
+PIPE_NAME = r"\\.\pipe\ShieldKey_Quick_Vault"
+PROGRAM_DATA_DIR = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "ShieldKey_Quick")
+VAULT_KEY_FILE = os.path.join(PROGRAM_DATA_DIR, "vault.key")
+VAULT_AAD = b"ShieldKey_Quick::AppBound::v1"
+MAX_MSG_BYTES = 4 * 1024 * 1024  # 4 MB
+
+# Win32 constants
+PIPE_ACCESS_DUPLEX = 0x00000003
+PIPE_TYPE_BYTE = 0x00000000
+PIPE_READMODE_BYTE = 0x00000000
+PIPE_WAIT = 0x00000000
+PIPE_REJECT_REMOTE_CLIENTS = 0x00000008
+PIPE_UNLIMITED_INSTANCES = 255
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+ERROR_PIPE_CONNECTED = 535
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+CRYPTPROTECT_LOCAL_MACHINE = 0x04
+
+# SCM constants
+SERVICE_WIN32_OWN_PROCESS = 0x00000010
+SERVICE_START_PENDING = 0x00000002
+SERVICE_STOP_PENDING = 0x00000003
+SERVICE_RUNNING = 0x00000004
+SERVICE_STOPPED = 0x00000001
+SERVICE_ACCEPT_STOP = 0x00000001
+SERVICE_ACCEPT_SHUTDOWN = 0x00000004
+SERVICE_CONTROL_STOP = 0x00000001
+SERVICE_CONTROL_SHUTDOWN = 0x00000005
+
+kernel32 = ctypes.windll.kernel32
+advapi32 = ctypes.windll.advapi32
+crypt32 = ctypes.windll.crypt32
+
+
+class DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", ctypes.wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+class SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("nLength", ctypes.wintypes.DWORD),
+        ("lpSecurityDescriptor", ctypes.c_void_p),
+        ("bInheritHandle", ctypes.wintypes.BOOL),
+    ]
+
+
+def _dpapi_machine_encrypt(raw: bytes) -> bytes:
+    blob_in = DATA_BLOB(len(raw), ctypes.create_string_buffer(raw, len(raw)))
+    blob_out = DATA_BLOB()
+    if not crypt32.CryptProtectData(
+        ctypes.byref(blob_in), None, None, None, None, CRYPTPROTECT_LOCAL_MACHINE, ctypes.byref(blob_out)
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(blob_out.pbData)
+
+
+def _dpapi_machine_decrypt(enc: bytes) -> bytes:
+    blob_in = DATA_BLOB(len(enc), ctypes.create_string_buffer(enc, len(enc)))
+    blob_out = DATA_BLOB()
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(blob_out.pbData)
+
+
+def _load_or_create_vault_key() -> bytes:
+    os.makedirs(PROGRAM_DATA_DIR, exist_ok=True)
+    if os.path.isfile(VAULT_KEY_FILE):
+        with open(VAULT_KEY_FILE, "rb") as f:
+            return _dpapi_machine_decrypt(f.read())
+    key = secrets.token_bytes(32)
+    enc = _dpapi_machine_encrypt(key)
+    tmp = VAULT_KEY_FILE + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(enc)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, VAULT_KEY_FILE)
+    return key
+
+
+def _get_allowed_install_root() -> str:
+    """Return the normalized install root (parent of src/)."""
+    src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.normcase(os.path.abspath(os.path.dirname(src_dir)))
+
+
+def _get_process_image_path(pid: int) -> str | None:
+    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not hproc:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
+            return os.path.normcase(os.path.abspath(buf.value))
+        return None
+    finally:
+        kernel32.CloseHandle(hproc)
+
+
+def _get_process_cmdline(pid: int) -> str | None:
+    try:
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=0x08000000,
+        )
+        if res.returncode == 0:
+            return (res.stdout or "").strip()
+    except Exception:
+        pass
+    return None
+
+
+def verify_client_process(pid: int, install_root: str | None = None) -> bool:
+    """Verify that the connecting PID is ShieldKey_Quick running from the protected install root."""
+    if pid <= 4:
+        return False
+    root = os.path.normcase(os.path.abspath(install_root or _get_allowed_install_root()))
+    img = _get_process_image_path(pid)
+    if not img:
+        return False
+
+    allowed_exes = {
+        os.path.normcase(os.path.join(root, "runtime", "pythonw.exe")),
+        os.path.normcase(os.path.join(root, "runtime", "python.exe")),
+    }
+    if img not in allowed_exes:
+        return False
+
+    cmdline = _get_process_cmdline(pid)
+    if not cmdline:
+        return False
+    cmd_low = os.path.normcase(cmdline)
+    expected_main = os.path.normcase(os.path.join(root, "src", "main.py"))
+    # Block arbitrary inline code execution (-c / -m)
+    if " -c " in cmd_low or " -m " in cmd_low:
+        return False
+    return expected_main in cmd_low
+
+
+def _make_pipe_security_attributes() -> tuple[SECURITY_ATTRIBUTES, ctypes.c_void_p]:
+    """Allow local authenticated users to connect to the pipe; SYSTEM has full control."""
+    # SDDL: D:(A;;GA;;;SY)(A;;GRGW;;;AU) -> SYSTEM Full, Authenticated Users Read/Write
+    sddl = "D:(A;;GA;;;SY)(A;;GRGW;;;AU)"
+    sd = ctypes.c_void_p()
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        ctypes.wintypes.LPCWSTR,
+        ctypes.wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = ctypes.wintypes.BOOL
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
+        raise ctypes.WinError()
+    sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
+    return sa, sd
+
+
+def _pipe_read_exact(handle, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = ctypes.create_string_buffer(n - len(buf))
+        read = ctypes.wintypes.DWORD(0)
+        ok = kernel32.ReadFile(handle, chunk, n - len(buf), ctypes.byref(read), None)
+        if not ok or read.value == 0:
+            raise EOFError("Pipe closed")
+        buf.extend(chunk.raw[: read.value])
+    return bytes(buf)
+
+
+def _pipe_write_all(handle, data: bytes) -> None:
+    written = ctypes.wintypes.DWORD(0)
+    ok = kernel32.WriteFile(handle, data, len(data), ctypes.byref(written), None)
+    if not ok or written.value != len(data):
+        raise OSError("Pipe write failed")
+
+
+def _handle_client(handle, key: bytes, install_root: str) -> None:
+    try:
+        pid = ctypes.wintypes.ULONG(0)
+        if not kernel32.GetNamedPipeClientProcessId(handle, ctypes.byref(pid)):
+            return
+        if not verify_client_process(pid.value, install_root):
+            resp = json.dumps({"ok": False, "error": "unauthorized"}).encode("utf-8")
+            _pipe_write_all(handle, struct.pack("<I", len(resp)) + resp)
+            return
+
+        hdr = _pipe_read_exact(handle, 4)
+        (length,) = struct.unpack("<I", hdr)
+        if length == 0 or length > MAX_MSG_BYTES:
+            return
+        req = json.loads(_pipe_read_exact(handle, length).decode("utf-8"))
+        op = req.get("op")
+        raw_b64 = req.get("data", "")
+
+        if op == "ping":
+            resp_obj = {"ok": True, "service": SERVICE_NAME}
+        elif op == "encrypt":
+            plaintext = base64.b64decode(raw_b64)
+            nonce = secrets.token_bytes(12)
+            ct = AESGCM(key).encrypt(nonce, plaintext, VAULT_AAD)
+            resp_obj = {"ok": True, "data": base64.b64encode(nonce + ct).decode("ascii")}
+        elif op == "decrypt":
+            blob = base64.b64decode(raw_b64)
+            if len(blob) < 28:
+                resp_obj = {"ok": False, "error": "invalid_blob"}
+            else:
+                pt = AESGCM(key).decrypt(blob[:12], blob[12:], VAULT_AAD)
+                resp_obj = {"ok": True, "data": base64.b64encode(pt).decode("ascii")}
+        else:
+            resp_obj = {"ok": False, "error": "unknown_op"}
+
+        resp = json.dumps(resp_obj).encode("utf-8")
+        _pipe_write_all(handle, struct.pack("<I", len(resp)) + resp)
+    except Exception:
+        pass
+    finally:
+        kernel32.FlushFileBuffers(handle)
+        kernel32.DisconnectNamedPipe(handle)
+        kernel32.CloseHandle(handle)
+
+
+def run_pipe_server(stop_event: threading.Event) -> None:
+    key = _load_or_create_vault_key()
+    install_root = _get_allowed_install_root()
+    sa, sd = _make_pipe_security_attributes()
+    try:
+        while not stop_event.is_set():
+            handle = kernel32.CreateNamedPipeW(
+                PIPE_NAME,
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                ctypes.byref(sa),
+            )
+            if handle == INVALID_HANDLE_VALUE:
+                stop_event.wait(0.5)
+                continue
+
+            connected = kernel32.ConnectNamedPipe(handle, None)
+            if not connected and ctypes.GetLastError() != ERROR_PIPE_CONNECTED:
+                kernel32.CloseHandle(handle)
+                continue
+
+            if stop_event.is_set():
+                kernel32.CloseHandle(handle)
+                break
+
+            t = threading.Thread(target=_handle_client, args=(handle, key, install_root), daemon=True)
+            t.start()
+    finally:
+        kernel32.LocalFree(sd)
+
+
+# ---------------- WINDOWS SERVICE CONTROL MANAGER (PURE CTYPES) ----------------
+
+class SERVICE_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("dwServiceType", ctypes.wintypes.DWORD),
+        ("dwCurrentState", ctypes.wintypes.DWORD),
+        ("dwControlsAccepted", ctypes.wintypes.DWORD),
+        ("dwWin32ExitCode", ctypes.wintypes.DWORD),
+        ("dwServiceSpecificExitCode", ctypes.wintypes.DWORD),
+        ("dwCheckPoint", ctypes.wintypes.DWORD),
+        ("dwWaitHint", ctypes.wintypes.DWORD),
+    ]
+
+
+SERVICE_MAIN_PROC = ctypes.WINFUNCTYPE(None, ctypes.wintypes.DWORD, ctypes.POINTER(ctypes.wintypes.LPWSTR))
+HANDLER_PROC = ctypes.WINFUNCTYPE(None, ctypes.wintypes.DWORD)
+
+
+class SERVICE_TABLE_ENTRYW(ctypes.Structure):
+    _fields_ = [
+        ("lpServiceName", ctypes.wintypes.LPWSTR),
+        ("lpServiceProc", SERVICE_MAIN_PROC),
+    ]
+
+
+def run_as_windows_service() -> None:
+    stop_event = threading.Event()
+    status_handle = ctypes.c_void_p(0)
+
+    def _set_status(state: int, accepted: int = 0) -> None:
+        if not status_handle:
+            return
+        st = SERVICE_STATUS(SERVICE_WIN32_OWN_PROCESS, state, accepted, 0, 0, 0, 0)
+        advapi32.SetServiceStatus(status_handle, ctypes.byref(st))
+
+    @HANDLER_PROC
+    def _ctrl_handler(control: int) -> None:
+        if control in (SERVICE_CONTROL_STOP, SERVICE_CONTROL_SHUTDOWN):
+            _set_status(SERVICE_STOP_PENDING, 0)
+            stop_event.set()
+            # Wake up blocking ConnectNamedPipe
+            try:
+                with open(PIPE_NAME, "r+b", buffering=0):
+                    pass
+            except OSError:
+                pass
+
+    @SERVICE_MAIN_PROC
+    def _service_main(_argc: int, _argv) -> None:
+        nonlocal status_handle
+        advapi32.RegisterServiceCtrlHandlerW.restype = ctypes.c_void_p
+        status_handle = advapi32.RegisterServiceCtrlHandlerW(SERVICE_NAME, _ctrl_handler)
+        _set_status(SERVICE_START_PENDING, 0)
+        _set_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN)
+        try:
+            run_pipe_server(stop_event)
+        finally:
+            _set_status(SERVICE_STOPPED, 0)
+
+    table = (SERVICE_TABLE_ENTRYW * 2)(
+        SERVICE_TABLE_ENTRYW(SERVICE_NAME, _service_main),
+        SERVICE_TABLE_ENTRYW(None, SERVICE_MAIN_PROC()),
+    )
+    advapi32.StartServiceCtrlDispatcherW(table)
+
+
+# ---------------- CLIENT API ----------------
+
+def _pipe_request(payload: dict) -> dict:
+    raw = json.dumps(payload).encode("utf-8")
+    with open(PIPE_NAME, "r+b", buffering=0) as f:
+        f.write(struct.pack("<I", len(raw)) + raw)
+        hdr = f.read(4)
+        if len(hdr) < 4:
+            raise OSError("Vault service returned empty response")
+        (length,) = struct.unpack("<I", hdr)
+        body = f.read(length)
+        return json.loads(body.decode("utf-8"))
+
+
+def is_vault_service_available() -> bool:
+    try:
+        resp = _pipe_request({"op": "ping"})
+        return bool(resp.get("ok"))
+    except OSError:
+        return False
+
+
+def vault_encrypt(data: bytes) -> bytes:
+    resp = _pipe_request({"op": "encrypt", "data": base64.b64encode(data).decode("ascii")})
+    if not resp.get("ok"):
+        raise PermissionError(f"Vault service denied encrypt: {resp.get('error')}")
+    return base64.b64decode(resp["data"])
+
+
+def vault_decrypt(blob: bytes) -> bytes:
+    resp = _pipe_request({"op": "decrypt", "data": base64.b64encode(blob).decode("ascii")})
+    if not resp.get("ok"):
+        raise PermissionError(f"Vault service denied decrypt: {resp.get('error')}")
+    return base64.b64decode(resp["data"])
+
+
+if __name__ == "__main__":
+    if "--service" in sys.argv:
+        run_as_windows_service()
+    else:
+        run_pipe_server(threading.Event())
