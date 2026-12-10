@@ -18,7 +18,8 @@ log = get_logger("updater")
 APP_VERSION = "1.2.3"
 RUNTIME_SCHEMA = 2
 GITHUB_REPO = "AndrewHonor/utils"
-GITHUB_UPDATE_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/ShieldKey_Quick/version.json"
+GITHUB_TAG_PREFIX = "shieldkey-quick-v"
+GITHUB_UPDATE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
 DEFAULT_UPDATE_URL = GITHUB_UPDATE_URL
 MAX_UPDATE_BYTES = 50 * 1024 * 1024  # 50 MB safety cap for src update zip
 
@@ -52,15 +53,63 @@ def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str) -> None:
             shutil.copyfileobj(src_f, dst_f)
 
 
-def check_for_update(update_url: str, timeout: float = 5.0) -> dict | None:
-    """Fetch version.json and return update info dict if newer than APP_VERSION."""
+def _parse_github_releases(releases: list) -> dict | None:
+    """Find the latest shieldkey-quick-v* release from GitHub Releases API."""
+    best: tuple[tuple[int, ...], dict] | None = None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag.lower().startswith(GITHUB_TAG_PREFIX):
+            continue
+        ver_str = tag[len(GITHUB_TAG_PREFIX) :].strip()
+        ver_tuple = _parse_ver(ver_str)
+        if ver_tuple <= _parse_ver(APP_VERSION):
+            continue
+        zip_url = ""
+        sha256 = ""
+        for asset in rel.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "")
+            if name.lower() == "shieldkey_quick_update.zip":
+                zip_url = str(asset.get("browser_download_url") or "").strip()
+                digest = str(asset.get("digest") or "").strip()
+                if digest.lower().startswith("sha256:"):
+                    sha256 = digest.split(":", 1)[1].strip().lower()
+                break
+        if zip_url and (best is None or ver_tuple > best[0]):
+            _validate_url(zip_url)
+            best = (
+                ver_tuple,
+                {
+                    "version": ver_str,
+                    "url": zip_url,
+                    "sha256": sha256,
+                    "requires_full_setup": False,
+                },
+            )
+    return best[1] if best is not None else None
+
+
+def check_for_update(update_url: str, timeout: float = 8.0) -> dict | None:
+    """Check GitHub Releases API (by tag prefix) or custom version.json for a newer version."""
     url = _validate_url(update_url)
-    req = urllib.request.Request(url, headers={"User-Agent": f"ShieldKey_Quick/{APP_VERSION}"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"ShieldKey_Quick/{APP_VERSION}",
+            "Accept": "application/vnd.github+json",
+        },
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read(65536).decode("utf-8"))
+        data = json.loads(resp.read(524288).decode("utf-8"))
+
+    if isinstance(data, list):
+        return _parse_github_releases(data)
 
     remote_raw = str(data.get("version") or "0.0.0").strip()
-    zip_url = str(data.get("url") or "").strip()
+    zip_url = str(data.get("url") or data.get("download_url") or "").strip()
     expected_sha256 = str(data.get("sha256") or "").strip().lower()
     req_schema = int(data.get("runtime_schema") or 1)
 
@@ -88,9 +137,7 @@ def download_and_stage_update(update_info: dict) -> str:
     if not url.lower().endswith(".zip"):
         raise ValueError("Підтримуються лише .zip пакети оновлення")
 
-    src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    app_root = os.path.dirname(src_dir)
-    staging_dir = os.path.join(app_root, f"src_update_stage_{os.getpid()}")
+    staging_dir = os.path.join(tempfile.gettempdir(), f"shieldkey_update_stage_{os.getpid()}")
     zip_path = os.path.join(tempfile.gettempdir(), f"shieldkey_update_{os.getpid()}.zip")
 
     req = urllib.request.Request(url, headers={"User-Agent": f"ShieldKey_Quick/{APP_VERSION}"})

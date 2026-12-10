@@ -359,7 +359,7 @@ DEFAULT_SETTINGS = {
     "autostart": False,
     "allow_auto_online_icons": False,
     "hotkey": "Ctrl+Alt+2",
-    "update_url": "https://raw.githubusercontent.com/AndrewHonor/utils/main/ShieldKey_Quick/version.json",
+    "update_url": "https://api.github.com/repos/AndrewHonor/utils/releases",
 }
 
 

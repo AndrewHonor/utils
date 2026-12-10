@@ -1,8 +1,0 @@
-{
-  "version": "1.2.3",
-  "runtime_schema": 2,
-  "download_url": "https://github.com/AndrewHonor/utils/releases/download/shieldkey-quick-v1.2.3/ShieldKey_Quick_update.zip",
-  "sha256": "5f2956ca2f6c3e15afa7991e234ff7b9ba3d6e53143506ff1bf0b85466ccb8f8",
-  "setup_url": "https://github.com/AndrewHonor/utils/releases/download/shieldkey-quick-v1.2.3/ShieldKey_Quick_Setup.zip",
-  "setup_sha256": "b7efcc325a75cea4e1bf8155a8373d00d0a19ae4a96b6a27d4158f961246a21d"
-}
