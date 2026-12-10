@@ -15,7 +15,7 @@ from core.logger import get_logger
 
 log = get_logger("updater")
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 RUNTIME_SCHEMA = 2
 GITHUB_REPO = "AndrewHonor/utils"
 GITHUB_TAG_PREFIX = "shieldkey-quick-v"
