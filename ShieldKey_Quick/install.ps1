@@ -50,12 +50,17 @@ if (-not (Test-Path $settingsPath)) {
     @{ update_url = $VersionUrl } | ConvertTo-Json | Set-Content -Path $settingsPath -Encoding UTF8
 }
 
-$pythonw = Join-Path $extractDir "runtime\pythonw.exe"
-$installerPy = Join-Path $extractDir "src\installer_gui.py"
+$pkgRoot = $extractDir
+if (Test-Path (Join-Path $extractDir "ShieldKey_Quick_Setup\src\installer_gui.py")) {
+    $pkgRoot = Join-Path $extractDir "ShieldKey_Quick_Setup"
+}
+
+$pythonw = Join-Path $pkgRoot "runtime\pythonw.exe"
+$installerPy = Join-Path $pkgRoot "src\installer_gui.py"
 
 if (-not (Test-Path $pythonw) -or -not (Test-Path $installerPy)) {
     throw "Invalid setup archive structure."
 }
 
 Write-Host "  Launching graphical installer (UAC may prompt)..." -ForegroundColor Green
-Start-Process -FilePath $pythonw -ArgumentList "`"$installerPy`"" -WorkingDirectory $extractDir
+Start-Process -FilePath $pythonw -ArgumentList "`"$installerPy`"" -WorkingDirectory $pkgRoot
