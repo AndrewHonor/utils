@@ -88,6 +88,7 @@ class SettingsWindow(FramelessWindow):
     quit_requested = Signal()
     hotkey_recording_changed = Signal(bool)
     hotkey_change_requested = Signal(str)
+    privacy_settings_changed = Signal()
 
     def __init__(self, script_path: str) -> None:
         super().__init__()
@@ -203,6 +204,14 @@ class SettingsWindow(FramelessWindow):
         off = get_time_offset()
         self.card_ntp.desc_lbl.setText(f"NTP активний ({off:+.1f} с)" if use_ntp else "Системний час ПК")
 
+        self.sw_show_codes.blockSignals(True)
+        self.sw_show_codes.setChecked(bool(self.settings.get("show_codes", True)))
+        self.sw_show_codes.blockSignals(False)
+
+        self.sw_hotkey_only.blockSignals(True)
+        self.sw_hotkey_only.setChecked(bool(self.settings.get("hotkey_only", False)))
+        self.sw_hotkey_only.blockSignals(False)
+
         cmap = self.settings.get("context_map") if isinstance(self.settings.get("context_map"), dict) else {}
         self.card_ctx.desc_lbl.setText(f"Вивчено зв'язок: {len(cmap)}")
 
@@ -251,6 +260,20 @@ class SettingsWindow(FramelessWindow):
     def _on_autoclear_toggled(self, checked: bool) -> None:
         self.settings["auto_clear_clipboard"] = checked
         save_settings(self.settings)
+
+    def _on_show_codes_toggled(self, checked: bool) -> None:
+        self.settings["show_codes"] = checked
+        save_settings(self.settings)
+        self.privacy_settings_changed.emit()
+
+    def _on_hotkey_only_toggled(self, checked: bool) -> None:
+        self.settings["hotkey_only"] = checked
+        save_settings(self.settings)
+        self.privacy_settings_changed.emit()
+        if checked:
+            self._notify("Режим «Тільки по хоткею» увімкнено. Налаштування — через ⚙ у вікні.")
+        else:
+            self._notify("Звичайний режим трею відновлено")
 
     def _on_ntp_toggled(self, checked: bool) -> None:
         self.settings["use_ntp_time"] = checked

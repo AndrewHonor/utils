@@ -102,10 +102,11 @@ class AccountCard(CardWidget):
     drag_moved = Signal(object, int)      # card, global_y
     drag_finished = Signal(object)        # card
 
-    def __init__(self, account: dict, manage_mode: bool = False, parent=None) -> None:
+    def __init__(self, account: dict, manage_mode: bool = False, show_code: bool = True, parent=None) -> None:
         super().__init__(parent)
         self.account = account
         self.manage_mode = manage_mode
+        self.show_code = show_code
         self._selected = False
         self._copied = False
         self._dragging = False
@@ -229,6 +230,14 @@ class AccountCard(CardWidget):
 
     def update_code(self, remaining_ms: int) -> None:
         if self._copied or self.code_lbl is None:
+            return
+        if not self.show_code:
+            self.code_lbl.setText("••• •••")
+            muted = TEXT_MUTED if isDarkTheme() else "#64748b"
+            self.code_lbl.setStyleSheet(
+                f"color: {muted}; font-family: 'Cascadia Mono', 'Consolas', monospace; "
+                f"font-size: 16px; font-weight: 700; letter-spacing: 1px; background: transparent;"
+            )
             return
         code = generate_totp_for_account(self.account)
         self.code_lbl.setText(format_code(code))

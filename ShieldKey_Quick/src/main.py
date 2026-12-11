@@ -48,6 +48,7 @@ def main() -> None:
 
     settings_win = SettingsWindow(script_path)
     settings_win.quit_requested.connect(app.quit)
+    palette.settings_requested.connect(lambda: (palette.hide(), settings_win.open_window(0)))
 
     def toggle_palette() -> None:
         if palette.isVisible():
@@ -94,9 +95,19 @@ def main() -> None:
     menu.addSeparator()
     menu.addAction(act_exit)
 
-    def _sync_hotkey_labels(hk: str) -> None:
-        tray.setToolTip(f"ShieldKey_Quick v{APP_VERSION} ({hk})")
+    def _apply_tray_privacy() -> None:
+        stealth = bool(load_settings().get("hotkey_only", False))
+        hk = hotkey_filter.current_hotkey
+        tray.setToolTip(f"ShieldKey_Quick v{APP_VERSION}" if stealth else f"ShieldKey_Quick v{APP_VERSION} ({hk})")
         act_open.setText(f"Відкрити ({hk})")
+        for act in (act_open, act_add, act_qr, act_cfg):
+            act.setVisible(not stealth)
+
+    def _sync_hotkey_labels(hk: str) -> None:
+        _apply_tray_privacy()
+
+    settings_win.privacy_settings_changed.connect(_apply_tray_privacy)
+    _apply_tray_privacy()
 
     def _on_hotkey_recording(recording: bool) -> None:
         if recording:
@@ -114,22 +125,19 @@ def main() -> None:
             return
         if ok:
             _sync_hotkey_labels(hotkey_filter.current_hotkey)
-            palette.apply_hotkey_result(hotkey_filter.current_hotkey, True)
             settings_win.apply_hotkey_result(hotkey_filter.current_hotkey, True)
         else:
             hotkey_filter.register(hotkey_str=prev_hk)
             msg = f"Комбінація {new_hk} зайнята іншою програмою"
-            palette.apply_hotkey_result(prev_hk, False, msg)
             settings_win.apply_hotkey_result(prev_hk, False, msg)
 
-    palette.hotkey_recording_changed.connect(_on_hotkey_recording)
-    palette.hotkey_change_requested.connect(_on_hotkey_change)
     settings_win.hotkey_recording_changed.connect(_on_hotkey_recording)
     settings_win.hotkey_change_requested.connect(_on_hotkey_change)
 
     def on_activated(reason) -> None:
         if reason == QSystemTrayIcon.Trigger:
-            toggle_palette()
+            if not bool(load_settings().get("hotkey_only", False)):
+                toggle_palette()
         elif reason == QSystemTrayIcon.Context:
             menu.exec(QCursor.pos())
 

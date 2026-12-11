@@ -8,8 +8,6 @@ import io
 import urllib.parse
 
 import pyotp
-import zxingcpp
-from PIL import Image, ImageGrab
 
 from core.logger import get_logger
 from core.otp import (
@@ -150,18 +148,20 @@ def parse_qr_payload(payload: str) -> list[dict]:
     return []
 
 
-def decode_qrs_from_pil(image: Image.Image) -> list[str]:
+def decode_qrs_from_pil(image) -> list[str]:
+    import zxingcpp
     rgb = image.convert("RGB")
     results = zxingcpp.read_barcodes(rgb, formats=zxingcpp.BarcodeFormat.QRCode)
     return [r.text for r in results if r.valid and r.text]
 
 
-def decode_qr_from_pil(image: Image.Image) -> str | None:
+def decode_qr_from_pil(image) -> str | None:
     texts = decode_qrs_from_pil(image)
     return texts[0] if texts else None
 
 
 def decode_qr_from_file(path: str) -> list[dict]:
+    from PIL import Image
     with Image.open(path) as img:
         texts = decode_qrs_from_pil(img)
     items: list[dict] = []
@@ -171,6 +171,7 @@ def decode_qr_from_file(path: str) -> list[dict]:
 
 
 def decode_qr_from_clipboard() -> tuple[list[dict], str | None]:
+    from PIL import Image, ImageGrab
     try:
         clip = ImageGrab.grabclipboard()
     except Exception:
@@ -203,6 +204,8 @@ def build_otpauth_uri(account: dict) -> str:
 
 
 def generate_qr_png_bytes(uri: str, size: int = 240) -> bytes:
+    import zxingcpp
+    from PIL import Image
     barcode = zxingcpp.create_barcode(uri, zxingcpp.BarcodeFormat.QRCode)
     img_raw = zxingcpp.write_barcode_to_image(barcode, scale=6)
     h, w = img_raw.shape[:2]
@@ -213,6 +216,7 @@ def generate_qr_png_bytes(uri: str, size: int = 240) -> bytes:
 
 
 def decode_qr_from_screen() -> tuple[list[dict], str | None]:
+    from PIL import ImageGrab
     try:
         shot = ImageGrab.grab(all_screens=True)
     except Exception as e:

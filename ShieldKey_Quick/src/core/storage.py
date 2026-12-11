@@ -89,6 +89,8 @@ DEFAULT_SETTINGS = {
     "autostart": False,
     "allow_auto_online_icons": False,
     "use_ntp_time": False,
+    "show_codes": True,
+    "hotkey_only": False,
     "hotkey": "Ctrl+Alt+2",
     "update_url": "https://api.github.com/repos/AndrewHonor/utils/releases",
 }

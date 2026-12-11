@@ -75,6 +75,13 @@ crypt32 = ctypes.windll.crypt32
 kernel32.CreateNamedPipeW.restype = ctypes.c_void_p
 kernel32.OpenProcess.restype = ctypes.c_void_p
 kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+kernel32.GetProcessTimes.argtypes = [
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.wintypes.FILETIME),
+    ctypes.POINTER(ctypes.wintypes.FILETIME),
+    ctypes.POINTER(ctypes.wintypes.FILETIME),
+    ctypes.POINTER(ctypes.wintypes.FILETIME),
+]
 kernel32.ConnectNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 kernel32.DisconnectNamedPipe.argtypes = [ctypes.c_void_p]
 kernel32.FlushFileBuffers.argtypes = [ctypes.c_void_p]
@@ -184,10 +191,30 @@ def _get_process_cmdline(pid: int) -> str | None:
     return None
 
 
+_VERIFIED_PIDS: dict[int, int] = {}  # pid -> creation_filetime (100ns ticks)
+
+
+def _get_process_create_time(pid: int) -> int:
+    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not hproc:
+        return 0
+    try:
+        ct, et, kt, ut = (ctypes.wintypes.FILETIME() for _ in range(4))
+        if kernel32.GetProcessTimes(hproc, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+            return (ct.dwHighDateTime << 32) | ct.dwLowDateTime
+        return 0
+    finally:
+        kernel32.CloseHandle(hproc)
+
+
 def verify_client_process(pid: int, install_root: str | None = None) -> bool:
     """Verify that the connecting PID is ShieldKey_Quick running from the protected install root."""
     if pid <= 4:
         return False
+    ctime = _get_process_create_time(pid)
+    if ctime and _VERIFIED_PIDS.get(pid) == ctime:
+        return True
+
     root = os.path.normcase(os.path.abspath(install_root or _get_allowed_install_root()))
     img = _get_process_image_path(pid)
     if not img:
@@ -205,10 +232,13 @@ def verify_client_process(pid: int, install_root: str | None = None) -> bool:
         return False
     cmd_low = os.path.normcase(cmdline)
     expected_main = os.path.normcase(os.path.join(root, "src", "main.py"))
-    # Block arbitrary inline code execution (-c / -m)
     if " -c " in cmd_low or " -m " in cmd_low:
         return False
-    return expected_main in cmd_low
+    if expected_main in cmd_low:
+        if ctime:
+            _VERIFIED_PIDS[pid] = ctime
+        return True
+    return False
 
 
 def _make_pipe_security_attributes() -> tuple[SECURITY_ATTRIBUTES, ctypes.c_void_p]:

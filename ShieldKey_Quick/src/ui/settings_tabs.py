@@ -106,6 +106,22 @@ def build_general_tab(win) -> SmoothScrollArea:
     win.card_ntp.right_box.addWidget(win.sw_ntp)
     v.addWidget(win.card_ntp)
 
+    # Show/hide codes
+    c_show = SettingRowCard(FIF.VIEW, "Показувати коди в списку", "Вимкніть, щоб приховати цифри від сторонніх")
+    win.sw_show_codes = SwitchButton(c_show)
+    win.sw_show_codes.checkedChanged.connect(win._on_show_codes_toggled)
+    c_show.right_box.addWidget(win.sw_show_codes)
+    v.addWidget(c_show)
+
+    # Hotkey-only stealth mode
+    c_stealth = SettingRowCard(
+        FIF.HIDE, "Тільки по хоткею", "Приховує хоткей із трею; Налаштування — через ⚙ у вікні"
+    )
+    win.sw_hotkey_only = SwitchButton(c_stealth)
+    win.sw_hotkey_only.checkedChanged.connect(win._on_hotkey_only_toggled)
+    c_stealth.right_box.addWidget(win.sw_hotkey_only)
+    v.addWidget(c_stealth)
+
     # Smart Context
     win.card_ctx = SettingRowCard(FIF.APPLICATION, "Авто-підбір (Smart Context)", "Вивчено зв'язок: 0")
     clear_ctx_btn = PushButton("Очистити", win.card_ctx)

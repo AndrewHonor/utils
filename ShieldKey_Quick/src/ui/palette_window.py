@@ -99,132 +99,8 @@ from core.updater import (
     launch_staged_update_swap,
 )
 from core.win_utils import is_autostart_enabled, send_ctrl_v, send_unicode_text, set_autostart, set_clipboard_secret
+from ui.dialogs import PasswordPrompt, QRDialog
 from ui.widgets import AccountCard, FluentTimerRing
-
-
-class SelectiveExportDialog(MessageBoxBase):
-    """Tree-based dialog for selective export of 2FA accounts grouped by folder."""
-
-    def __init__(self, accounts: list[dict], parent=None) -> None:
-        super().__init__(parent)
-        self.titleLabel = SubtitleLabel("Вибірковий експорт", self)
-        self.viewLayout.addWidget(self.titleLabel)
-
-        top_bar = QHBoxLayout()
-        top_bar.setSpacing(6)
-        btn_all = PushButton("Обрати все", self)
-        btn_all.setFixedHeight(28)
-        btn_all.clicked.connect(lambda: self._set_all(Qt.Checked))
-        btn_none = PushButton("Зняти все", self)
-        btn_none.setFixedHeight(28)
-        btn_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
-        self.fmt_combo = ComboBox(self)
-        self.fmt_combo.addItems([".sk2fa (шифрований)", ".2fas (2FAS JSON)", ".txt (otpauth://)"])
-        self.fmt_combo.setFixedHeight(28)
-        top_bar.addWidget(btn_all)
-        top_bar.addWidget(btn_none)
-        top_bar.addStretch()
-        top_bar.addWidget(self.fmt_combo)
-        self.viewLayout.addLayout(top_bar)
-
-        self.tree = QTreeWidget(self)
-        self.tree.setHeaderHidden(True)
-        self.tree.setMinimumHeight(240)
-        self.tree.setStyleSheet(
-            "QTreeWidget { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); "
-            "border-radius: 8px; padding: 4px; }"
-            if isDarkTheme()
-            else "QTreeWidget { background: rgba(0,0,0,0.02); border: 1px solid rgba(0,0,0,0.12); "
-            "border-radius: 8px; padding: 4px; }"
-        )
-
-        grouped: dict[str, list[dict]] = {}
-        for acc in accounts:
-            g = str(acc.get("group") or "Загальне").strip() or "Загальне"
-            grouped.setdefault(g, []).append(acc)
-
-        for grp_name, items in grouped.items():
-            grp_item = QTreeWidgetItem(self.tree, [f"{grp_name} ({len(items)})"])
-            grp_item.setFlags(grp_item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
-            grp_item.setCheckState(0, Qt.Checked)
-            for acc in items:
-                name = str(acc.get("name") or "2FA")
-                desc = str(acc.get("desc") or "").strip()
-                label = f"{name} — {desc}" if desc else name
-                child = QTreeWidgetItem(grp_item, [label])
-                child.setFlags(child.flags() | Qt.ItemIsUserCheckable)
-                child.setCheckState(0, Qt.Checked)
-                child.setData(0, Qt.UserRole, acc)
-            grp_item.setExpanded(True)
-
-        self.viewLayout.addWidget(self.tree)
-        self.yesButton.setText("Експортувати")
-        self.cancelButton.setText("Скасувати")
-        self.widget.setMinimumWidth(420)
-
-    def _set_all(self, state) -> None:
-        for i in range(self.tree.topLevelItemCount()):
-            self.tree.topLevelItem(i).setCheckState(0, state)
-
-    def selected_accounts(self) -> list[dict]:
-        out: list[dict] = []
-        for i in range(self.tree.topLevelItemCount()):
-            grp = self.tree.topLevelItem(i)
-            for j in range(grp.childCount()):
-                ch = grp.child(j)
-                if ch.checkState(0) == Qt.Checked:
-                    acc = ch.data(0, Qt.UserRole)
-                    if isinstance(acc, dict):
-                        out.append(acc)
-        return out
-
-    def selected_format(self) -> str:
-        idx = self.fmt_combo.currentIndex()
-        return ("sk2fa", "2fas", "txt")[idx if 0 <= idx <= 2 else 0]
-
-
-class QRDialog(MessageBoxBase):
-    """Native WinUI 3 dialog displaying a scannable QR code for a single 2FA account."""
-
-    def __init__(self, account: dict, png_bytes: bytes, parent=None) -> None:
-        super().__init__(parent)
-        name = str(account.get("name") or "2FA")
-        desc = str(account.get("desc") or "").strip()
-        self.titleLabel = SubtitleLabel(name, self)
-        self.viewLayout.addWidget(self.titleLabel)
-        if desc:
-            self.viewLayout.addWidget(CaptionLabel(desc, self))
-
-        qr_wrap = QLabel(self)
-        qr_wrap.setAlignment(Qt.AlignCenter)
-        qr_wrap.setStyleSheet("background: #FFFFFF; border-radius: 12px; padding: 14px;")
-        pm = QPixmap()
-        pm.loadFromData(png_bytes, "PNG")
-        qr_wrap.setPixmap(pm)
-        self.viewLayout.addWidget(qr_wrap, 0, Qt.AlignCenter)
-
-        self.viewLayout.addWidget(CaptionLabel("Відскануйте камерою телефону (Google Auth / 2FAS / Aegis)", self))
-        self.yesButton.setText("Закрити")
-        self.cancelButton.hide()
-        self.widget.setMinimumWidth(320)
-
-
-class PasswordPrompt(MessageBoxBase):
-    """Native WinUI 3 password prompt dialog."""
-
-    def __init__(self, title: str, placeholder: str, parent=None) -> None:
-        super().__init__(parent)
-        self.titleLabel = SubtitleLabel(title, self)
-        self.pwd_in = PasswordLineEdit(self)
-        self.pwd_in.setPlaceholderText(placeholder)
-        self.viewLayout.addWidget(self.titleLabel)
-        self.viewLayout.addWidget(self.pwd_in)
-        self.yesButton.setText("OK")
-        self.cancelButton.setText("Скасувати")
-        self.widget.setMinimumWidth(320)
-
-    def password(self) -> str:
-        return self.pwd_in.text()
 
 
 class HorizontalWheelScrollArea(QScrollArea):
@@ -249,192 +125,9 @@ class HorizontalWheelScrollArea(QScrollArea):
         super().wheelEvent(event)
 
 
-class HotkeyRecorderWidget(QWidget):
-    """WinUI 3 styled keycap hotkey recorder supporting any keyboard layout."""
-
-    hotkey_captured = Signal(str)
-    recording_changed = Signal(bool)
-    validation_error = Signal(str)
-
-    def __init__(self, hotkey_str: str = DEFAULT_HOTKEY, parent=None) -> None:
-        super().__init__(parent)
-        self._hotkey: str = hotkey_str or DEFAULT_HOTKEY
-        self._recording: bool = False
-        self._preview_mods: list[str] = []
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(36)
-
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(10, 4, 10, 4)
-        self._layout.setSpacing(5)
-        self._render()
-
-    def hotkey(self) -> str:
-        return self._hotkey
-
-    def set_hotkey(self, hotkey_str: str) -> None:
-        self._hotkey = hotkey_str or DEFAULT_HOTKEY
-        self._recording = False
-        self._preview_mods = []
-        self._render()
-
-    def is_recording(self) -> bool:
-        return self._recording
-
-    def start_recording(self) -> None:
-        if self._recording:
-            return
-        self._recording = True
-        self._preview_mods = []
-        self.setFocus(Qt.MouseFocusReason)
-        self.recording_changed.emit(True)
-        self._render()
-
-    def cancel_recording(self) -> None:
-        if not self._recording:
-            return
-        self._recording = False
-        self._preview_mods = []
-        self.recording_changed.emit(False)
-        self._render()
-
-    def _clear_layout(self) -> None:
-        while self._layout.count():
-            item = self._layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-
-    def _render(self) -> None:
-        self._clear_layout()
-        dark = isDarkTheme()
-        accent = themeColor().name()
-        if self._recording:
-            bg = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.04)"
-            border = f"1.5px solid {accent}"
-        else:
-            bg = "rgba(255, 255, 255, 0.05)" if dark else "rgba(0, 0, 0, 0.03)"
-            border = "1px solid rgba(255, 255, 255, 0.14)" if dark else "1px solid rgba(0, 0, 0, 0.14)"
-        self.setStyleSheet(f"HotkeyRecorderWidget {{ background: {bg}; border: {border}; border-radius: 7px; }}")
-
-        key_bg = "rgba(255, 255, 255, 0.12)" if dark else "rgba(255, 255, 255, 0.92)"
-        key_fg = "#FFFFFF" if dark else "#1A1A1A"
-        key_border = "rgba(255, 255, 255, 0.22)" if dark else "rgba(0, 0, 0, 0.18)"
-        plus_fg = "rgba(255, 255, 255, 0.55)" if dark else "rgba(0, 0, 0, 0.45)"
-
-        if self._recording:
-            if self._preview_mods:
-                tokens = self._preview_mods + ["..."]
-            else:
-                hint = QLabel("Натисніть комбінацію... (Esc)")
-                hint.setStyleSheet(f"color: {accent}; font-size: 12px; background: transparent; border: none;")
-                self._layout.addWidget(hint)
-                return
-        else:
-            tokens = [t.strip() for t in self._hotkey.split("+") if t.strip()]
-
-        for idx, tok in enumerate(tokens):
-            if idx > 0:
-                plus = QLabel("+")
-                plus.setStyleSheet(f"color: {plus_fg}; font-size: 11px; font-weight: 600; background: transparent; border: none;")
-                self._layout.addWidget(plus)
-            cap = QLabel(tok)
-            cap.setAlignment(Qt.AlignCenter)
-            cap.setStyleSheet(
-                f"background: {key_bg}; color: {key_fg}; border: 1px solid {key_border}; "
-                f"border-bottom: 2px solid {key_border}; border-radius: 5px; "
-                f"padding: 2px 7px; font-size: 11px; font-weight: 600;"
-            )
-            self._layout.addWidget(cap)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            if self._recording:
-                self.cancel_recording()
-            else:
-                self.start_recording()
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def focusOutEvent(self, event) -> None:
-        if self._recording:
-            self.cancel_recording()
-        super().focusOutEvent(event)
-
-    def event(self, e) -> bool:
-        if self._recording and e.type() == QEvent.KeyPress:
-            self.keyPressEvent(e)
-            return True
-        return super().event(e)
-
-    def _extract_mods(self, qt_mods) -> tuple[int, list[str]]:
-        win_mods = 0
-        names: list[str] = []
-        if qt_mods & Qt.ControlModifier:
-            win_mods |= MOD_CONTROL
-            names.append("Ctrl")
-        if qt_mods & Qt.AltModifier:
-            win_mods |= MOD_ALT
-            names.append("Alt")
-        if qt_mods & Qt.ShiftModifier:
-            win_mods |= MOD_SHIFT
-            names.append("Shift")
-        if qt_mods & Qt.MetaModifier:
-            win_mods |= MOD_WIN
-            names.append("Win")
-        return win_mods, names
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if not self._recording:
-            super().keyPressEvent(event)
-            return
-
-        event.accept()
-        if event.key() == Qt.Key_Escape:
-            self.cancel_recording()
-            return
-
-        win_mods, mod_names = self._extract_mods(event.modifiers())
-        vk = int(event.nativeVirtualKey())
-
-        if vk in MODIFIER_VKS or vk == 0:
-            self._preview_mods = mod_names
-            self._render()
-            return
-
-        if win_mods == 0:
-            self.validation_error.emit("Використовуйте хоча б один модифікатор (Ctrl, Alt, Shift або Win)")
-            return
-
-        if vk_to_name(vk) is None:
-            self.validation_error.emit("Ця клавіша не підтримується для глобального хоткею")
-            return
-
-        if is_forbidden_hotkey(win_mods, vk):
-            self.validation_error.emit("Ця системна комбінація заборонена")
-            return
-
-        new_hotkey = format_hotkey(win_mods, vk)
-        self._recording = False
-        self._preview_mods = []
-        self.recording_changed.emit(False)
-        self.hotkey_captured.emit(new_hotkey)
-
-    def keyReleaseEvent(self, event: QKeyEvent) -> None:
-        if self._recording:
-            _, mod_names = self._extract_mods(event.modifiers())
-            self._preview_mods = mod_names
-            self._render()
-            event.accept()
-            return
-        super().keyReleaseEvent(event)
-
-
 class PaletteWindow(FramelessWindow):
     quit_requested = Signal()
+    settings_requested = Signal()
     hotkey_recording_changed = Signal(bool)
     hotkey_change_requested = Signal(str)
 
@@ -502,7 +195,6 @@ class PaletteWindow(FramelessWindow):
 
         self._build_list_page()
         self._build_editor_page()
-        self._build_settings_page()
 
     # ---------------- PAGE 0: QUICK MODE + MANAGE MODE ----------------
     def _build_list_page(self) -> None:
@@ -548,6 +240,12 @@ class PaletteWindow(FramelessWindow):
         add_btn = PrimaryPushButton(FIF.ADD, "Додати")
         add_btn.clicked.connect(lambda: self.open_editor(None, standalone=False))
         mh.addWidget(add_btn)
+
+        cfg_btn = TransparentToolButton(FIF.SETTING)
+        cfg_btn.setFixedSize(32, 32)
+        cfg_btn.setToolTip("Налаштування")
+        cfg_btn.clicked.connect(self.settings_requested.emit)
+        mh.addWidget(cfg_btn)
 
         done_btn = PushButton(FIF.ACCEPT, "Готово")
         done_btn.clicked.connect(lambda: self.set_manage_mode(False))
@@ -709,140 +407,6 @@ class PaletteWindow(FramelessWindow):
         act_row.addStretch()
         act_row.addWidget(self.ed_save_btn)
         vbox.addLayout(act_row)
-
-        self.stack.addWidget(page)
-
-    # ---------------- PAGE 2: SETTINGS & BACKUP ----------------
-    def _build_settings_page(self) -> None:
-        page = QWidget()
-        page.setStyleSheet("background: transparent;")
-        vbox = QVBoxLayout(page)
-        vbox.setContentsMargins(16, 14, 16, 14)
-        vbox.setSpacing(12)
-
-        hdr = QHBoxLayout()
-        title = SubtitleLabel("Налаштування та Імпорт")
-        close_btn = TransparentToolButton(FIF.CLOSE)
-        close_btn.setFixedSize(32, 32)
-        close_btn.setToolTip("Закрити")
-        close_btn.clicked.connect(self.hide)
-        hdr.addWidget(title)
-        hdr.addStretch()
-        hdr.addWidget(close_btn)
-        vbox.addLayout(hdr)
-
-        # Autostart row
-        r1 = QHBoxLayout()
-        r1.addWidget(BodyLabel("Запускати разом із Windows"))
-        r1.addStretch()
-        self.sw_autostart = SwitchButton()
-        self.sw_autostart.checkedChanged.connect(self._on_autostart_toggled)
-        r1.addWidget(self.sw_autostart)
-        vbox.addLayout(r1)
-
-        # Auto-clear clipboard row
-        r2 = QHBoxLayout()
-        r2.addWidget(BodyLabel("Очищати буфер через 30 сек"))
-        r2.addStretch()
-        self.sw_autoclear = SwitchButton()
-        self.sw_autoclear.checkedChanged.connect(self._on_autoclear_toggled)
-        r2.addWidget(self.sw_autoclear)
-        vbox.addLayout(r2)
-
-        # NTP internet time row
-        r_ntp = QHBoxLayout()
-        r_ntp.addWidget(BodyLabel("Точний час з інтернету (NTP)"))
-        r_ntp.addStretch()
-        self.sw_ntp = SwitchButton()
-        self.sw_ntp.checkedChanged.connect(self._on_ntp_toggled)
-        r_ntp.addWidget(self.sw_ntp)
-        vbox.addLayout(r_ntp)
-
-        # Global hotkey recorder row
-        r3 = QHBoxLayout()
-        r3.setSpacing(6)
-        r3.addWidget(BodyLabel("Глобальний хоткей"))
-        r3.addStretch()
-        self.hotkey_recorder = HotkeyRecorderWidget(
-            str(self.settings.get("hotkey") or DEFAULT_HOTKEY), self
-        )
-        self.hotkey_recorder.recording_changed.connect(self.hotkey_recording_changed.emit)
-        self.hotkey_recorder.hotkey_captured.connect(self.hotkey_change_requested.emit)
-        self.hotkey_recorder.validation_error.connect(lambda msg: self._notify(msg, error=True))
-        r3.addWidget(self.hotkey_recorder)
-
-        self.hotkey_reset_btn = TransparentToolButton(FIF.SYNC)
-        self.hotkey_reset_btn.setFixedSize(32, 32)
-        self.hotkey_reset_btn.setToolTip(f"Скинути на {DEFAULT_HOTKEY}")
-        self.hotkey_reset_btn.clicked.connect(lambda: self.hotkey_change_requested.emit(DEFAULT_HOTKEY))
-        r3.addWidget(self.hotkey_reset_btn)
-        vbox.addLayout(r3)
-
-        vbox.addWidget(CaptionLabel("Клікніть по клавішах вище, щоб задати нову комбінацію"))
-
-        vbox.addSpacing(4)
-        vbox.addWidget(BodyLabel("Імпорт (Google Auth, 2FAS, Aegis, Bitwarden, KeePassXC, Ente)"))
-
-        imp_row = QHBoxLayout()
-        imp_row.setSpacing(8)
-        imp_scr_btn = PushButton(FIF.QRCODE, "QR з екрану")
-        imp_scr_btn.clicked.connect(self._import_qr_screen_from_settings)
-        imp_clip_btn = PushButton(FIF.PASTE, "QR з буфера")
-        imp_clip_btn.clicked.connect(self._import_qr_clip_from_settings)
-        imp_file_btn = PushButton(FIF.FOLDER, "Імпорт файлу...")
-        imp_file_btn.clicked.connect(self._import_backup)
-        imp_row.addWidget(imp_scr_btn)
-        imp_row.addWidget(imp_clip_btn)
-        imp_row.addWidget(imp_file_btn)
-        vbox.addLayout(imp_row)
-
-        vbox.addSpacing(4)
-        vbox.addWidget(BodyLabel("Резервне копіювання"))
-
-        exp_row = QHBoxLayout()
-        exp_row.setSpacing(8)
-        exp_btn = PushButton(FIF.SAVE, "Експорт усіх (.sk2fa)")
-        exp_btn.clicked.connect(self._export_backup)
-        sel_exp_btn = PushButton(FIF.CHECKBOX, "Вибірковий...")
-        sel_exp_btn.setToolTip("Обрати конкретні групи або ключі для експорту")
-        sel_exp_btn.clicked.connect(self._selective_export)
-        exp_row.addWidget(exp_btn, 1)
-        exp_row.addWidget(sel_exp_btn)
-        vbox.addLayout(exp_row)
-
-        vbox.addSpacing(4)
-        upd_hdr = QHBoxLayout()
-        upd_hdr.addWidget(BodyLabel(f"Оновлення (поточна версія: v{APP_VERSION})"))
-        upd_hdr.addStretch()
-        btn_gh = PushButton("GitHub")
-        btn_gh.setFixedHeight(26)
-        btn_gh.setToolTip("Скинути URL оновлень на GitHub")
-        btn_gh.clicked.connect(lambda: self._set_update_channel(GITHUB_UPDATE_URL, "GitHub"))
-        upd_hdr.addWidget(btn_gh)
-        vbox.addLayout(upd_hdr)
-
-        upd_row = QHBoxLayout()
-        upd_row.setSpacing(8)
-        self.ed_update_url = LineEdit()
-        self.ed_update_url.setPlaceholderText(DEFAULT_UPDATE_URL)
-        self.ed_update_url.editingFinished.connect(self._on_update_url_changed)
-        self.upd_btn = PushButton(FIF.SYNC, "Перевірити")
-        self.upd_btn.clicked.connect(self._check_updates)
-        upd_row.addWidget(self.ed_update_url, 1)
-        upd_row.addWidget(self.upd_btn)
-        vbox.addLayout(upd_row)
-
-        vbox.addStretch()
-
-        bottom_row = QHBoxLayout()
-        bottom_row.setSpacing(8)
-        uninstall_btn = PushButton(FIF.DELETE, "Видалити програму...")
-        uninstall_btn.clicked.connect(self._launch_uninstaller)
-        quit_btn = PushButton(FIF.POWER_BUTTON, "Вийти")
-        quit_btn.clicked.connect(self.quit_requested.emit)
-        bottom_row.addWidget(uninstall_btn, 1)
-        bottom_row.addWidget(quit_btn)
-        vbox.addLayout(bottom_row)
 
         self.stack.addWidget(page)
 
@@ -1153,8 +717,9 @@ class PaletteWindow(FramelessWindow):
             self.selected_idx = max(0, len(filtered) - 1)
 
         rem = remaining_ms()
+        show_codes = bool(self.settings.get("show_codes", True))
         for idx, acc in enumerate(filtered):
-            card = AccountCard(acc, manage_mode=self.manage_mode)
+            card = AccountCard(acc, manage_mode=self.manage_mode, show_code=show_codes)
             card.set_selected(idx == self.selected_idx and not self.manage_mode)
             card.update_code(rem)
             card.clicked_account.connect(self._copy_account)
@@ -1843,62 +1408,6 @@ class PaletteWindow(FramelessWindow):
             return
         self._handle_imported_items(items)
 
-    # ---------------- SETTINGS PAGE ----------------
-    def open_settings(self) -> None:
-        self._opened_standalone = True
-        self.settings = load_settings()
-        self.sw_autostart.blockSignals(True)
-        self.sw_autostart.setChecked(is_autostart_enabled())
-        self.sw_autostart.blockSignals(False)
-
-        self.sw_autoclear.blockSignals(True)
-        self.sw_autoclear.setChecked(bool(self.settings.get("auto_clear_clipboard", True)))
-        self.sw_autoclear.blockSignals(False)
-
-        self.sw_ntp.blockSignals(True)
-        self.sw_ntp.setChecked(bool(self.settings.get("use_ntp_time", False)))
-        self.sw_ntp.blockSignals(False)
-
-        self.hotkey_recorder.set_hotkey(str(self.settings.get("hotkey") or DEFAULT_HOTKEY))
-
-        self.ed_update_url.setText(str(self.settings.get("update_url") or DEFAULT_UPDATE_URL))
-
-        self.stack.setCurrentIndex(2)
-        self._adjust_window_height()
-
-    def _launch_uninstaller(self) -> None:
-        installer_py = os.path.join(os.path.dirname(os.path.abspath(self.script_path)), "installer_gui.py")
-        if not os.path.isfile(installer_py):
-            self._notify("Не знайдено installer_gui.py", error=True)
-            return
-        pythonw = sys.executable
-        if pythonw.lower().endswith("python.exe") and os.path.isfile(pythonw[:-10] + "pythonw.exe"):
-            pythonw = pythonw[:-10] + "pythonw.exe"
-        subprocess.Popen([pythonw, installer_py, "--uninstall"], close_fds=True)
-
-    def _set_update_channel(self, url: str, label: str) -> None:
-        self.ed_update_url.setText(url)
-        self.settings["update_url"] = url
-        save_settings(self.settings)
-        self._notify(f"Канал оновлень: {label}")
-
-    def _on_update_url_changed(self) -> None:
-        self.settings["update_url"] = self.ed_update_url.text().strip() or DEFAULT_UPDATE_URL
-        save_settings(self.settings)
-
-    def _check_updates(self) -> None:
-        url = self.ed_update_url.text().strip() or DEFAULT_UPDATE_URL
-        self.settings["update_url"] = url
-        save_settings(self.settings)
-        self.upd_btn.setEnabled(False)
-        self.upd_btn.setText("...")
-        worker = UpdateCheckWorker(url, self)
-        worker.update_available.connect(self._on_update_available)
-        worker.up_to_date.connect(self._on_up_to_date)
-        worker.failed.connect(self._on_update_failed)
-        self._track_worker(worker)
-        worker.start()
-
     def prompt_update_from_background(self, info: dict) -> None:
         """Show native update prompt automatically when a new version is found on startup."""
         remote_ver = info.get("version", "?")
@@ -1930,33 +1439,6 @@ class PaletteWindow(FramelessWindow):
         self._track_worker(dl)
         dl.start()
 
-    def _on_update_available(self, info: dict) -> None:
-        self.upd_btn.setEnabled(True)
-        self.upd_btn.setText("Перевірити")
-        remote_ver = info.get("version", "?")
-        if info.get("requires_full_setup"):
-            self._notify(
-                f"v{remote_ver} потребує повний інсталятор ShieldKey_Quick_Setup.zip",
-                error=True,
-            )
-            return
-        box = MessageBox(
-            f"Доступне оновлення v{remote_ver}",
-            f"Завантажити та встановити нову версію (поточна: v{APP_VERSION})?",
-            self,
-        )
-        box.yesButton.setText("Оновити")
-        box.cancelButton.setText("Пізніше")
-        if not box.exec():
-            return
-        self.upd_btn.setEnabled(False)
-        self.upd_btn.setText("Завантаження...")
-        dl = UpdateDownloadWorker(info, self)
-        dl.staged_ready.connect(self._on_update_staged)
-        dl.failed.connect(self._on_update_failed)
-        self._track_worker(dl)
-        dl.start()
-
     def _on_update_staged(self, staging_dir: str) -> None:
         try:
             launch_staged_update_swap(staging_dir)
@@ -1966,42 +1448,10 @@ class PaletteWindow(FramelessWindow):
             self.upd_btn.setText("Перевірити")
             self._notify(str(e), error=True)
 
-    def _on_up_to_date(self) -> None:
-        self.upd_btn.setEnabled(True)
-        self.upd_btn.setText("Перевірити")
-        self._notify(f"У вас актуальна версія (v{APP_VERSION})")
-
     def _on_update_failed(self, err: str) -> None:
         self.upd_btn.setEnabled(True)
         self.upd_btn.setText("Перевірити")
         self._notify(f"Помилка перевірки: {err}", error=True)
-
-    def _on_autostart_toggled(self, checked: bool) -> None:
-        set_autostart(checked, self.script_path)
-        self.settings["autostart"] = checked
-        save_settings(self.settings)
-
-    def _on_autoclear_toggled(self, checked: bool) -> None:
-        self.settings["auto_clear_clipboard"] = checked
-        save_settings(self.settings)
-
-    def _on_ntp_toggled(self, checked: bool) -> None:
-        self.settings["use_ntp_time"] = checked
-        save_settings(self.settings)
-        if not checked:
-            set_time_offset(0.0)
-            self._notify("Використовується системний час ПК")
-            return
-        w = NtpCheckWorker(self)
-        w.checked.connect(self._on_ntp_manual_synced)
-        w.failed.connect(lambda err: self._notify(f"NTP недоступний: {err}", error=True))
-        self._track_worker(w)
-        w.start()
-
-    def _on_ntp_manual_synced(self, offset: float) -> None:
-        set_time_offset(offset)
-        self._notify(f"Час NTP синхронізовано (поправка: {offset:+.1f} с)")
-
     def handle_startup_ntp_check(self, offset: float) -> None:
         """Apply NTP offset if enabled, or prompt user if PC clock drifted > 5s."""
         self.settings = load_settings()
@@ -2024,121 +1474,6 @@ class PaletteWindow(FramelessWindow):
             self.settings["use_ntp_time"] = True
             save_settings(self.settings)
             set_time_offset(offset)
-
-    def _import_qr_screen_from_settings(self) -> None:
-        self._suspend_purge = True
-        self.hide()
-        def _capture():
-            items, err = decode_qr_from_screen()
-            self.show()
-            self._suspend_purge = False
-            self.raise_()
-            self.activateWindow()
-            if err:
-                self._notify(err, error=True)
-                return
-            added, updated = self._merge_imported_accounts(items)
-            self._notify(f"Додано: {added}, оновлено: {updated}")
-        QTimer.singleShot(180, _capture)
-
-    def _import_qr_clip_from_settings(self) -> None:
-        items, err = decode_qr_from_clipboard()
-        if err:
-            self._notify(err, error=True)
-            return
-        added, updated = self._merge_imported_accounts(items)
-        self._notify(f"Додано: {added}, оновлено: {updated}")
-
-    def _selective_export(self) -> None:
-        if not self.accounts:
-            self._notify("Немає акаунтів для експорту", error=True)
-            return
-        dlg = SelectiveExportDialog(self.accounts, self)
-        if not dlg.exec():
-            return
-        chosen = dlg.selected_accounts()
-        if not chosen:
-            self._notify("Не обрано жодного ключа", error=True)
-            return
-        fmt = dlg.selected_format()
-        if fmt == "sk2fa":
-            pwd_dlg = PasswordPrompt("Пароль для бекапу", "Введи пароль шифрування", self)
-            if not pwd_dlg.exec() or not pwd_dlg.password():
-                return
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Зберегти вибірковий бекап", "shieldkey_selected.sk2fa", "ShieldKey Backup (*.sk2fa)"
-            )
-            if not path:
-                return
-            try:
-                export_encrypted_backup(path, chosen, pwd_dlg.password())
-                self._notify(f"Експортовано: {len(chosen)} (.sk2fa)")
-            except Exception as e:
-                self._notify(str(e), error=True)
-        elif fmt == "2fas":
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Зберегти у форматі 2FAS", "shieldkey_selected.2fas", "2FAS Backup (*.2fas)"
-            )
-            if not path:
-                return
-            try:
-                export_2fas_file(path, chosen)
-                self._notify(f"Експортовано: {len(chosen)} (.2fas)")
-            except Exception as e:
-                self._notify(str(e), error=True)
-        else:
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Зберегти список otpauth://", "shieldkey_selected.txt", "Text URI List (*.txt)"
-            )
-            if not path:
-                return
-            try:
-                export_otpauth_txt(path, chosen)
-                self._notify(f"Експортовано: {len(chosen)} (.txt)")
-            except Exception as e:
-                self._notify(str(e), error=True)
-
-    def _export_backup(self) -> None:
-        if not self.accounts:
-            self._notify("Немає акаунтів для експорту", error=True)
-            return
-        dlg = PasswordPrompt("Пароль для бекапу", "Введи пароль шифрування", self)
-        if not dlg.exec():
-            return
-        pwd = dlg.password()
-        if not pwd:
-            self._notify("Пароль не може бути порожнім", error=True)
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Зберегти бекап", "shieldkey_backup.sk2fa", "ShieldKey Backup (*.sk2fa);;Legacy Backup (*.t2fa)"
-        )
-        if not path:
-            return
-        try:
-            export_encrypted_backup(path, self.accounts, pwd)
-            self._notify(f"Експортовано: {len(self.accounts)}")
-        except Exception as e:
-            self._notify(str(e), error=True)
-
-    def _import_backup(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Імпорт 2FA ключів",
-            "",
-            "Всі підтримувані (*.sk2fa *.t2fa *.2fas *.json *.csv *.txt *.png *.jpg *.jpeg *.webp *.bmp);;Всі файли (*.*)",
-        )
-        if not path:
-            return
-        try:
-            items, source = self._import_file_interactive(path)
-            if not items:
-                if source:
-                    self._notify("У файлі не знайдено 2FA ключів", error=True)
-                return
-            added, updated = self._merge_imported_accounts(items)
-            self._notify(f"{source}: додано {added}, оновлено {updated}")
-        except Exception as e:
-            self._notify(str(e), error=True)
 
     # ---------------- NOTIFICATIONS & DRAGGING ----------------
     def _notify(self, text: str, error: bool = False) -> None:
