@@ -27,6 +27,10 @@ import subprocess
 import sys
 import threading
 
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from core.vault_client import (  # noqa: F401
