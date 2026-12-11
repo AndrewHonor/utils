@@ -15,7 +15,7 @@ from core.logger import get_logger
 
 log = get_logger("updater")
 
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 RUNTIME_SCHEMA = 2
 GITHUB_REPO = "AndrewHonor/utils"
 GITHUB_TAG_PREFIX = "shieldkey-quick-v"
@@ -211,6 +211,7 @@ def launch_staged_update_swap(staging_dir: str) -> None:
         ")\r\n"
         ":do_swap\r\n"
         "sc stop ShieldKeyVaultService >nul 2>&1\r\n"
+        'taskkill /F /FI "SERVICES eq ShieldKeyVaultService" >nul 2>&1\r\n'
         "timeout /t 1 /nobreak >nul\r\n"
         f'if exist "{backup_dir}" rmdir /s /q "{backup_dir}"\r\n'
         f'robocopy "{src_dir}" "{backup_dir}" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'

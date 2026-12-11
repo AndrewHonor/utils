@@ -72,6 +72,17 @@ kernel32 = ctypes.windll.kernel32
 advapi32 = ctypes.windll.advapi32
 crypt32 = ctypes.windll.crypt32
 
+kernel32.CreateNamedPipeW.restype = ctypes.c_void_p
+kernel32.OpenProcess.restype = ctypes.c_void_p
+kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+kernel32.ConnectNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+kernel32.DisconnectNamedPipe.argtypes = [ctypes.c_void_p]
+kernel32.FlushFileBuffers.argtypes = [ctypes.c_void_p]
+kernel32.GetNamedPipeClientProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.wintypes.ULONG)]
+kernel32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.wintypes.DWORD, ctypes.POINTER(ctypes.wintypes.DWORD), ctypes.c_void_p]
+kernel32.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.wintypes.DWORD, ctypes.POINTER(ctypes.wintypes.DWORD), ctypes.c_void_p]
+kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [
@@ -378,6 +389,13 @@ def run_as_windows_service() -> None:
         _set_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN)
         try:
             run_pipe_server(stop_event)
+        except Exception as e:
+            try:
+                os.makedirs(PROGRAM_DATA_DIR, exist_ok=True)
+                with open(os.path.join(PROGRAM_DATA_DIR, "service.log"), "a", encoding="utf-8") as lf:
+                    lf.write(f"Service error: {e!r}\n")
+            except OSError:
+                pass
         finally:
             _set_status(SERVICE_STOPPED, 0)
 
