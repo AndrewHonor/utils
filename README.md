@@ -1,11 +1,10 @@
 ﻿# Utils
 
-Колекція практичних утиліт для Windows.
+Мої невеликі утиліти для Windows, які роблю під свої задачі — щоб працювали швидко і без зайвої мороки.
 
 ## Проєкти
 
-- **[ShieldKey_Quick](./ShieldKey_Quick/)** — локальний 2FA (TOTP) менеджер для Windows 11 у системному треї з App-Bound Encryption (SYSTEM service) та глобальним хоткеєм.
-  - Швидке встановлення (PowerShell):
-    ```powershell
-    irm https://raw.githubusercontent.com/AndrewHonor/utils/main/ShieldKey_Quick/install.ps1 | iex
-    ```
+- **[ShieldKey_Quick](./ShieldKey_Quick/)** — швидкий 2FA (TOTP) менеджер у системному треї з хоткеєм, прямою автовставкою та службою захисту SYSTEM.
+  ```powershell
+  irm https://raw.githubusercontent.com/AndrewHonor/utils/main/ShieldKey_Quick/install.ps1 | iex
+  ```
