@@ -343,6 +343,13 @@ class SERVICE_TABLE_ENTRYW(ctypes.Structure):
 
 
 def run_as_windows_service() -> None:
+    advapi32.RegisterServiceCtrlHandlerW.argtypes = [ctypes.wintypes.LPCWSTR, HANDLER_PROC]
+    advapi32.RegisterServiceCtrlHandlerW.restype = ctypes.c_void_p
+    advapi32.SetServiceStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(SERVICE_STATUS)]
+    advapi32.SetServiceStatus.restype = ctypes.wintypes.BOOL
+    advapi32.StartServiceCtrlDispatcherW.argtypes = [ctypes.POINTER(SERVICE_TABLE_ENTRYW)]
+    advapi32.StartServiceCtrlDispatcherW.restype = ctypes.wintypes.BOOL
+
     stop_event = threading.Event()
     status_handle = ctypes.c_void_p(0)
 
@@ -357,7 +364,6 @@ def run_as_windows_service() -> None:
         if control in (SERVICE_CONTROL_STOP, SERVICE_CONTROL_SHUTDOWN):
             _set_status(SERVICE_STOP_PENDING, 0)
             stop_event.set()
-            # Wake up blocking ConnectNamedPipe
             try:
                 with open(PIPE_NAME, "r+b", buffering=0):
                     pass
@@ -367,7 +373,6 @@ def run_as_windows_service() -> None:
     @SERVICE_MAIN_PROC
     def _service_main(_argc: int, _argv) -> None:
         nonlocal status_handle
-        advapi32.RegisterServiceCtrlHandlerW.restype = ctypes.c_void_p
         status_handle = advapi32.RegisterServiceCtrlHandlerW(SERVICE_NAME, _ctrl_handler)
         _set_status(SERVICE_START_PENDING, 0)
         _set_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN)
