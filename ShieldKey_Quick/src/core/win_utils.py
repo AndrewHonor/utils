@@ -95,10 +95,12 @@ def set_clipboard_secret(text: str) -> bool:
         user32.CloseClipboard()
 
 
-# --- SendInput for reliable Ctrl+V ---
+# --- SendInput for reliable Ctrl+V and direct Unicode typing ---
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 VK_CONTROL = 0x11
+VK_RETURN = 0x0D
 VK_V = 0x56
 
 
@@ -144,6 +146,31 @@ def send_ctrl_v() -> None:
         arr[i].type = INPUT_KEYBOARD
         arr[i].union.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)
     user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+
+
+def send_unicode_text(text: str, press_enter: bool = True) -> None:
+    """Type text directly into the active input field via SendInput (bypasses clipboard completely)."""
+    if not text:
+        return
+    events: list[tuple[int, int, int]] = []
+    for ch in text:
+        code = ord(ch)
+        events.append((0, code, KEYEVENTF_UNICODE))
+        events.append((0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    arr = (_INPUT * len(events))()
+    for i, (vk, scan, flags) in enumerate(events):
+        arr[i].type = INPUT_KEYBOARD
+        arr[i].union.ki = _KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+    user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+
+    if press_enter:
+        time.sleep(0.03)
+        ret = (_INPUT * 2)()
+        ret[0].type = INPUT_KEYBOARD
+        ret[0].union.ki = _KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+        ret[1].type = INPUT_KEYBOARD
+        ret[1].union.ki = _KEYBDINPUT(wVk=VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+        user32.SendInput(2, ctypes.byref(ret), ctypes.sizeof(_INPUT))
 
 
 def is_autostart_enabled() -> bool:

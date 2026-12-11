@@ -8,6 +8,17 @@ SUPPORTED_ALGORITHMS = {
     "SHA512": hashlib.sha512,
 }
 
+_time_offset_seconds: float = 0.0
+
+
+def set_time_offset(offset: float) -> None:
+    global _time_offset_seconds
+    _time_offset_seconds = float(offset)
+
+
+def get_time_offset() -> float:
+    return _time_offset_seconds
+
 
 def normalize_secret(secret: str) -> str:
     return "".join(str(secret or "").split()).upper()
@@ -59,6 +70,8 @@ def generate_totp(
             digest=SUPPORTED_ALGORITHMS[alg],
             interval=normalize_period(period),
         )
+        if _time_offset_seconds:
+            return totp.at(int(time.time() + _time_offset_seconds))
         return totp.now()
     except Exception:
         return "ERR"
@@ -86,4 +99,5 @@ def format_code(code: str) -> str:
 def remaining_ms(period: int = 30) -> int:
     p = normalize_period(period)
     period_ms = p * 1000
-    return period_ms - (int(time.time() * 1000) % period_ms)
+    now_ms = int((time.time() + _time_offset_seconds) * 1000)
+    return period_ms - (now_ms % period_ms)

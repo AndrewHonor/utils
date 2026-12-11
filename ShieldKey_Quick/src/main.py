@@ -5,16 +5,18 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
-from qfluentwidgets import Theme, setTheme, setThemeColor
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from qfluentwidgets import Action, FluentIcon as FIF, RoundMenu, Theme, setTheme, setThemeColor
 from qframelesswindow.utils import getSystemAccentColor
 
 from core.hotkeys import DEFAULT_HOTKEY, GlobalHotkeyFilter
 from core.logger import get_logger, setup_logging
-from core.storage import load_settings
+from core.ntp import NtpCheckWorker
+from core.storage import load_settings, run_data_migrations
 from core.updater import APP_VERSION, DEFAULT_UPDATE_URL, UpdateCheckWorker
 from ui.palette_window import PaletteWindow
+from ui.settings_window import SettingsWindow
 from ui.theme import create_tray_icon
 
 
@@ -29,6 +31,7 @@ def main() -> None:
         return
 
     log.info("Starting ShieldKey_Quick v%s", APP_VERSION)
+    run_data_migrations()
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -42,6 +45,9 @@ def main() -> None:
     script_path = os.path.abspath(__file__)
     palette = PaletteWindow(script_path)
     palette.quit_requested.connect(app.quit)
+
+    settings_win = SettingsWindow(script_path)
+    settings_win.quit_requested.connect(app.quit)
 
     def toggle_palette() -> None:
         if palette.isVisible():
@@ -61,26 +67,32 @@ def main() -> None:
         hotkey_ok = hotkey_filter.register(hotkey_str=DEFAULT_HOTKEY)
     app.aboutToQuit.connect(hotkey_filter.unregister)
 
-    # System tray
+    # System tray with native WinUI 3 RoundMenu
     tray = QSystemTrayIcon(create_tray_icon(), app)
     tray.setToolTip(f"ShieldKey_Quick v{APP_VERSION} ({hotkey_filter.current_hotkey})")
 
-    menu = QMenu()
-    act_open = QAction(f"Відкрити ({hotkey_filter.current_hotkey})", menu)
+    menu = RoundMenu(parent=palette)
+    act_open = Action(FIF.SEARCH, f"Відкрити ({hotkey_filter.current_hotkey})")
     act_open.triggered.connect(palette.show_palette)
-    act_add = QAction("Додати ключ...", menu)
+    act_add = Action(FIF.ADD, "Додати ключ...")
     act_add.triggered.connect(lambda: (palette.show_palette(manage=True), palette.open_editor(None, standalone=True)))
-    act_cfg = QAction("Налаштування та бекап", menu)
-    act_cfg.triggered.connect(lambda: (palette.show_palette(manage=True), palette.open_settings()))
-    act_exit = QAction("Вихід", menu)
+    act_qr = Action(FIF.QRCODE, "Сканувати QR з екрану")
+    act_qr.triggered.connect(palette.quick_scan_qr_from_tray)
+    act_cfg = Action(FIF.SETTING, "Налаштування")
+    act_cfg.triggered.connect(lambda: settings_win.open_window(0))
+    act_upd = Action(FIF.SYNC, f"Перевірити оновлення (v{APP_VERSION})")
+    act_upd.triggered.connect(lambda: (settings_win.open_window(2), settings_win._check_updates()))
+    act_exit = Action(FIF.POWER_BUTTON, "Вихід")
     act_exit.triggered.connect(app.quit)
 
     menu.addAction(act_open)
     menu.addAction(act_add)
+    menu.addAction(act_qr)
+    menu.addSeparator()
     menu.addAction(act_cfg)
+    menu.addAction(act_upd)
     menu.addSeparator()
     menu.addAction(act_exit)
-    tray.setContextMenu(menu)
 
     def _sync_hotkey_labels(hk: str) -> None:
         tray.setToolTip(f"ShieldKey_Quick v{APP_VERSION} ({hk})")
@@ -103,21 +115,27 @@ def main() -> None:
         if ok:
             _sync_hotkey_labels(hotkey_filter.current_hotkey)
             palette.apply_hotkey_result(hotkey_filter.current_hotkey, True)
+            settings_win.apply_hotkey_result(hotkey_filter.current_hotkey, True)
         else:
             hotkey_filter.register(hotkey_str=prev_hk)
-            palette.apply_hotkey_result(
-                prev_hk, False, f"Комбінація {new_hk} зайнята іншою програмою"
-            )
+            msg = f"Комбінація {new_hk} зайнята іншою програмою"
+            palette.apply_hotkey_result(prev_hk, False, msg)
+            settings_win.apply_hotkey_result(prev_hk, False, msg)
 
     palette.hotkey_recording_changed.connect(_on_hotkey_recording)
     palette.hotkey_change_requested.connect(_on_hotkey_change)
+    settings_win.hotkey_recording_changed.connect(_on_hotkey_recording)
+    settings_win.hotkey_change_requested.connect(_on_hotkey_change)
 
     def on_activated(reason) -> None:
         if reason == QSystemTrayIcon.Trigger:
             toggle_palette()
+        elif reason == QSystemTrayIcon.Context:
+            menu.exec(QCursor.pos())
 
     tray.activated.connect(on_activated)
     tray.show()
+    app.aboutToQuit.connect(tray.hide)
 
     if not hotkey_ok:
         QTimer.singleShot(
@@ -147,6 +165,17 @@ def main() -> None:
         w.start()
 
     QTimer.singleShot(3_000, run_bg_update_check)
+
+    # Background NTP clock-drift check 4s after startup
+    def run_bg_ntp_check() -> None:
+        nw = NtpCheckWorker()
+        nw.checked.connect(palette.handle_startup_ntp_check)
+        nw.finished.connect(lambda: bg_workers.remove(nw) if nw in bg_workers else None)
+        nw.finished.connect(nw.deleteLater)
+        bg_workers.append(nw)
+        nw.start()
+
+    QTimer.singleShot(4_000, run_bg_ntp_check)
 
     # Keep reference to mutex alive for process lifetime
     _ = mutex

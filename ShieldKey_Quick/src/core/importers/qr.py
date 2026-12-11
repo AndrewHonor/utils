@@ -1,6 +1,10 @@
+"""QR code scanning, Google Authenticator migration decoding, and QR generation."""
+
+from __future__ import annotations
+
 import base64
 import hashlib
-import json
+import io
 import urllib.parse
 
 import pyotp
@@ -16,7 +20,7 @@ from core.otp import (
     normalize_secret,
 )
 
-log = get_logger("importers")
+log = get_logger("importers.qr")
 
 _GMIG_ALGORITHMS = {1: "SHA1", 2: "SHA256", 3: "SHA512"}
 _GMIG_DIGITS = {1: 6, 2: 8}
@@ -96,41 +100,6 @@ def parse_google_migration(uri: str) -> list[dict]:
     return accounts
 
 
-def parse_2fas_file(path: str) -> list[dict]:
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    groups_map = {g.get("id"): g.get("name", "2FAS") for g in data.get("groups", []) if isinstance(g, dict)}
-    result: list[dict] = []
-    for svc in data.get("services", []):
-        secret = normalize_secret(svc.get("secret", ""))
-        if not is_valid_secret(secret):
-            continue
-        otp_info = svc.get("otp") if isinstance(svc.get("otp"), dict) else {}
-        name = svc.get("name") or otp_info.get("issuer") or "2FAS"
-        desc = (otp_info.get("account") or "").strip()
-        if not desc:
-            lbl = (otp_info.get("label") or "").strip()
-            if ":" in lbl:
-                desc = lbl.rsplit(":", 1)[1].strip()
-            elif lbl and lbl.lower() != name.lower():
-                desc = lbl
-        gid = svc.get("groupId")
-        group = groups_map.get(gid, "2FAS") if gid else "2FAS"
-        result.append(
-            {
-                "name": name,
-                "desc": desc,
-                "secret": secret,
-                "group": group,
-                "icon": "",
-                "digits": normalize_digits(otp_info.get("digits", 6)),
-                "period": normalize_period(otp_info.get("period", 30)),
-                "algorithm": normalize_algorithm(otp_info.get("algorithm", "SHA1")),
-            }
-        )
-    return result
-
-
 def _digest_to_name(digest_fn) -> str:
     if digest_fn is hashlib.sha256:
         return "SHA256"
@@ -182,7 +151,6 @@ def parse_qr_payload(payload: str) -> list[dict]:
 
 
 def decode_qrs_from_pil(image: Image.Image) -> list[str]:
-    """Decode one or more QR codes from a PIL Image using lightweight zxing-cpp."""
     rgb = image.convert("RGB")
     results = zxingcpp.read_barcodes(rgb, formats=zxingcpp.BarcodeFormat.QRCode)
     return [r.text for r in results if r.valid and r.text]
@@ -220,8 +188,31 @@ def decode_qr_from_clipboard() -> tuple[list[dict], str | None]:
     return items, None
 
 
+def build_otpauth_uri(account: dict) -> str:
+    name = str(account.get("name") or "2FA").strip() or "2FA"
+    desc = str(account.get("desc") or "").strip()
+    label = f"{name}:{desc}" if desc else name
+    params = {
+        "secret": normalize_secret(str(account.get("secret") or "")),
+        "issuer": name,
+        "algorithm": normalize_algorithm(account.get("algorithm", "SHA1")),
+        "digits": str(normalize_digits(account.get("digits", 6))),
+        "period": str(normalize_period(account.get("period", 30))),
+    }
+    return f"otpauth://totp/{urllib.parse.quote(label, safe=':')}?{urllib.parse.urlencode(params)}"
+
+
+def generate_qr_png_bytes(uri: str, size: int = 240) -> bytes:
+    barcode = zxingcpp.create_barcode(uri, zxingcpp.BarcodeFormat.QRCode)
+    img_raw = zxingcpp.write_barcode_to_image(barcode, scale=6)
+    h, w = img_raw.shape[:2]
+    pil_img = Image.frombytes("L", (w, h), bytes(img_raw)).resize((size, size), Image.NEAREST)
+    buf = io.BytesIO()
+    pil_img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def decode_qr_from_screen() -> tuple[list[dict], str | None]:
-    """Capture all displays and scan for 2FA QR codes directly on screen (no webcam needed)."""
     try:
         shot = ImageGrab.grab(all_screens=True)
     except Exception as e:

@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -22,6 +24,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CheckBox,
+    ComboBox,
     EditableComboBox,
     FluentIcon as FIF,
     InfoBar,
@@ -42,6 +45,7 @@ from qfluentwidgets import (
     themeColor,
 )
 
+from core.context import capture_foreground_context, find_best_account, learn_context_association
 from core.hotkeys import (
     DEFAULT_HOTKEY,
     MOD_ALT,
@@ -55,12 +59,19 @@ from core.hotkeys import (
 )
 from core.icons import IconFetchWorker, IconSearchWorker, get_cached_icon
 from core.importers import (
+    ImportPasswordRequiredError,
+    build_otpauth_uri,
     decode_qr_from_clipboard,
     decode_qr_from_file,
     decode_qr_from_screen,
+    export_2fas_file,
+    export_otpauth_txt,
+    generate_qr_png_bytes,
+    import_from_file,
     parse_2fas_file,
     parse_qr_payload,
 )
+from core.ntp import DRIFT_WARN_SECONDS, NtpCheckWorker
 from core.otp import (
     format_code,
     generate_totp,
@@ -68,6 +79,7 @@ from core.otp import (
     is_valid_secret,
     normalize_secret,
     remaining_ms,
+    set_time_offset,
 )
 from core.storage import (
     StorageCorruptedError,
@@ -86,8 +98,115 @@ from core.updater import (
     UpdateDownloadWorker,
     launch_staged_update_swap,
 )
-from core.win_utils import is_autostart_enabled, send_ctrl_v, set_autostart, set_clipboard_secret
+from core.win_utils import is_autostart_enabled, send_ctrl_v, send_unicode_text, set_autostart, set_clipboard_secret
 from ui.widgets import AccountCard, FluentTimerRing
+
+
+class SelectiveExportDialog(MessageBoxBase):
+    """Tree-based dialog for selective export of 2FA accounts grouped by folder."""
+
+    def __init__(self, accounts: list[dict], parent=None) -> None:
+        super().__init__(parent)
+        self.titleLabel = SubtitleLabel("Вибірковий експорт", self)
+        self.viewLayout.addWidget(self.titleLabel)
+
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(6)
+        btn_all = PushButton("Обрати все", self)
+        btn_all.setFixedHeight(28)
+        btn_all.clicked.connect(lambda: self._set_all(Qt.Checked))
+        btn_none = PushButton("Зняти все", self)
+        btn_none.setFixedHeight(28)
+        btn_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        self.fmt_combo = ComboBox(self)
+        self.fmt_combo.addItems([".sk2fa (шифрований)", ".2fas (2FAS JSON)", ".txt (otpauth://)"])
+        self.fmt_combo.setFixedHeight(28)
+        top_bar.addWidget(btn_all)
+        top_bar.addWidget(btn_none)
+        top_bar.addStretch()
+        top_bar.addWidget(self.fmt_combo)
+        self.viewLayout.addLayout(top_bar)
+
+        self.tree = QTreeWidget(self)
+        self.tree.setHeaderHidden(True)
+        self.tree.setMinimumHeight(240)
+        self.tree.setStyleSheet(
+            "QTreeWidget { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); "
+            "border-radius: 8px; padding: 4px; }"
+            if isDarkTheme()
+            else "QTreeWidget { background: rgba(0,0,0,0.02); border: 1px solid rgba(0,0,0,0.12); "
+            "border-radius: 8px; padding: 4px; }"
+        )
+
+        grouped: dict[str, list[dict]] = {}
+        for acc in accounts:
+            g = str(acc.get("group") or "Загальне").strip() or "Загальне"
+            grouped.setdefault(g, []).append(acc)
+
+        for grp_name, items in grouped.items():
+            grp_item = QTreeWidgetItem(self.tree, [f"{grp_name} ({len(items)})"])
+            grp_item.setFlags(grp_item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
+            grp_item.setCheckState(0, Qt.Checked)
+            for acc in items:
+                name = str(acc.get("name") or "2FA")
+                desc = str(acc.get("desc") or "").strip()
+                label = f"{name} — {desc}" if desc else name
+                child = QTreeWidgetItem(grp_item, [label])
+                child.setFlags(child.flags() | Qt.ItemIsUserCheckable)
+                child.setCheckState(0, Qt.Checked)
+                child.setData(0, Qt.UserRole, acc)
+            grp_item.setExpanded(True)
+
+        self.viewLayout.addWidget(self.tree)
+        self.yesButton.setText("Експортувати")
+        self.cancelButton.setText("Скасувати")
+        self.widget.setMinimumWidth(420)
+
+    def _set_all(self, state) -> None:
+        for i in range(self.tree.topLevelItemCount()):
+            self.tree.topLevelItem(i).setCheckState(0, state)
+
+    def selected_accounts(self) -> list[dict]:
+        out: list[dict] = []
+        for i in range(self.tree.topLevelItemCount()):
+            grp = self.tree.topLevelItem(i)
+            for j in range(grp.childCount()):
+                ch = grp.child(j)
+                if ch.checkState(0) == Qt.Checked:
+                    acc = ch.data(0, Qt.UserRole)
+                    if isinstance(acc, dict):
+                        out.append(acc)
+        return out
+
+    def selected_format(self) -> str:
+        idx = self.fmt_combo.currentIndex()
+        return ("sk2fa", "2fas", "txt")[idx if 0 <= idx <= 2 else 0]
+
+
+class QRDialog(MessageBoxBase):
+    """Native WinUI 3 dialog displaying a scannable QR code for a single 2FA account."""
+
+    def __init__(self, account: dict, png_bytes: bytes, parent=None) -> None:
+        super().__init__(parent)
+        name = str(account.get("name") or "2FA")
+        desc = str(account.get("desc") or "").strip()
+        self.titleLabel = SubtitleLabel(name, self)
+        self.viewLayout.addWidget(self.titleLabel)
+        if desc:
+            self.viewLayout.addWidget(CaptionLabel(desc, self))
+
+        qr_wrap = QLabel(self)
+        qr_wrap.setAlignment(Qt.AlignCenter)
+        qr_wrap.setStyleSheet("background: #FFFFFF; border-radius: 12px; padding: 14px;")
+        pm = QPixmap()
+        pm.loadFromData(png_bytes, "PNG")
+        qr_wrap.setPixmap(pm)
+        self.viewLayout.addWidget(qr_wrap, 0, Qt.AlignCenter)
+
+        self.viewLayout.addWidget(CaptionLabel("Відскануйте камерою телефону (Google Auth / 2FAS / Aegis)", self))
+        self.yesButton.setText("Закрити")
+        self.cancelButton.hide()
+        self.widget.setMinimumWidth(320)
 
 
 class PasswordPrompt(MessageBoxBase):
@@ -356,6 +475,8 @@ class PaletteWindow(FramelessWindow):
         self._anim_group: QParallelAnimationGroup | None = None
         self._is_hiding: bool = False
         self._suspend_purge: bool = False
+        self._current_ctx: dict = {}
+        self._matched_account_id: str | None = None
 
         self._build_ui()
 
@@ -442,10 +563,11 @@ class PaletteWindow(FramelessWindow):
         self.pivot_scroll.setWidget(self.pivot)
         vbox.addWidget(self.pivot_scroll)
 
-        # --- Smooth Scroll Area for Account Cards ---
+        # --- Smooth Scroll Area for Account Cards (fixed height for exactly 5 cards) ---
         self.list_scroll = SmoothScrollArea()
         self.list_scroll.setWidgetResizable(True)
         self.list_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list_scroll.setFixedHeight(336)
         self.list_scroll.setStyleSheet("background: transparent; border: none;")
 
         self.list_content = QWidget()
@@ -562,12 +684,13 @@ class PaletteWindow(FramelessWindow):
         # Quick import buttons
         imp_row = QHBoxLayout()
         imp_row.setSpacing(8)
-        scr_btn = PushButton(FIF.VIEW, "З екрану")
-        scr_btn.setToolTip("Знайти QR-код прямо на екрані")
+        scr_btn = PushButton(FIF.QRCODE, "QR з екрану")
+        scr_btn.setToolTip("Знайти QR-код прямо на екрані та заповнити поля")
         scr_btn.clicked.connect(self._scan_screen)
-        clip_btn = PushButton(FIF.PASTE, "З буфера")
+        clip_btn = PushButton(FIF.PASTE, "QR з буфера")
         clip_btn.clicked.connect(self._scan_clipboard)
-        f2_btn = PushButton(FIF.DOWNLOAD, ".2fas")
+        f2_btn = PushButton(FIF.FOLDER, "Файл...")
+        f2_btn.setToolTip("Імпорт із 2FAS, Aegis, Bitwarden, KeePassXC, Ente або QR-файлу")
         f2_btn.clicked.connect(self._import_2fas)
         imp_row.addWidget(scr_btn)
         imp_row.addWidget(clip_btn)
@@ -626,6 +749,15 @@ class PaletteWindow(FramelessWindow):
         r2.addWidget(self.sw_autoclear)
         vbox.addLayout(r2)
 
+        # NTP internet time row
+        r_ntp = QHBoxLayout()
+        r_ntp.addWidget(BodyLabel("Точний час з інтернету (NTP)"))
+        r_ntp.addStretch()
+        self.sw_ntp = SwitchButton()
+        self.sw_ntp.checkedChanged.connect(self._on_ntp_toggled)
+        r_ntp.addWidget(self.sw_ntp)
+        vbox.addLayout(r_ntp)
+
         # Global hotkey recorder row
         r3 = QHBoxLayout()
         r3.setSpacing(6)
@@ -649,15 +781,15 @@ class PaletteWindow(FramelessWindow):
         vbox.addWidget(CaptionLabel("Клікніть по клавішах вище, щоб задати нову комбінацію"))
 
         vbox.addSpacing(4)
-        vbox.addWidget(BodyLabel("Імпорт (Google Authenticator QR, 2FAS, бекап)"))
+        vbox.addWidget(BodyLabel("Імпорт (Google Auth, 2FAS, Aegis, Bitwarden, KeePassXC, Ente)"))
 
         imp_row = QHBoxLayout()
         imp_row.setSpacing(8)
-        imp_scr_btn = PushButton(FIF.VIEW, "QR з екрану")
+        imp_scr_btn = PushButton(FIF.QRCODE, "QR з екрану")
         imp_scr_btn.clicked.connect(self._import_qr_screen_from_settings)
         imp_clip_btn = PushButton(FIF.PASTE, "QR з буфера")
         imp_clip_btn.clicked.connect(self._import_qr_clip_from_settings)
-        imp_file_btn = PushButton(FIF.FOLDER, "Файл (.2fas / .sk2fa)")
+        imp_file_btn = PushButton(FIF.FOLDER, "Імпорт файлу...")
         imp_file_btn.clicked.connect(self._import_backup)
         imp_row.addWidget(imp_scr_btn)
         imp_row.addWidget(imp_clip_btn)
@@ -667,9 +799,16 @@ class PaletteWindow(FramelessWindow):
         vbox.addSpacing(4)
         vbox.addWidget(BodyLabel("Резервне копіювання"))
 
-        exp_btn = PushButton(FIF.SAVE, "Експорт зашифрованого бекапу (.sk2fa)")
+        exp_row = QHBoxLayout()
+        exp_row.setSpacing(8)
+        exp_btn = PushButton(FIF.SAVE, "Експорт усіх (.sk2fa)")
         exp_btn.clicked.connect(self._export_backup)
-        vbox.addWidget(exp_btn)
+        sel_exp_btn = PushButton(FIF.CHECKBOX, "Вибірковий...")
+        sel_exp_btn.setToolTip("Обрати конкретні групи або ключі для експорту")
+        sel_exp_btn.clicked.connect(self._selective_export)
+        exp_row.addWidget(exp_btn, 1)
+        exp_row.addWidget(sel_exp_btn)
+        vbox.addLayout(exp_row)
 
         vbox.addSpacing(4)
         upd_hdr = QHBoxLayout()
@@ -765,8 +904,12 @@ class PaletteWindow(FramelessWindow):
 
     # ---------------- LIFECYCLE ----------------
     def show_palette(self, manage: bool = False) -> None:
+        self._current_ctx = capture_foreground_context() if not manage else {}
         if not self._load_accounts_safe():
             return
+        self.settings = load_settings()
+        matched = find_best_account(self.accounts, self._current_ctx, self.settings) if not manage else None
+        self._matched_account_id = matched.get("id") if matched else None
         self.stack.setCurrentIndex(0)
         self.manage_mode = manage
         self.quick_header.setVisible(not manage)
@@ -881,11 +1024,11 @@ class PaletteWindow(FramelessWindow):
 
     def _target_height(self) -> int:
         if self.stack.currentIndex() == 0:
-            cards_h = max(120, min(370, len(self.cards) * 66 + 16))
-            return cards_h + 150
+            # Fixed height for exactly 5 cards (336px list area + header/pivot/footer)
+            return 486
         if self.stack.currentIndex() == 1:
             return 485 if self.ed_icon_choices_wrap.isVisible() else 440
-        return 555
+        return 585
 
     def _adjust_window_height(self) -> None:
         self.setFixedHeight(self._target_height())
@@ -922,6 +1065,16 @@ class PaletteWindow(FramelessWindow):
             self.active_group = ""
             self.pivot_scroll.setVisible(False)
             return
+
+        # Dynamic group promotion for Smart Context match
+        if not self.manage_mode and self._matched_account_id:
+            matched_acc = next((a for a in self.accounts if a.get("id") == self._matched_account_id), None)
+            if matched_acc:
+                target_grp = str(matched_acc.get("group") or "Загальне")
+                if target_grp in groups:
+                    groups.remove(target_grp)
+                    groups.insert(0, target_grp)
+                    self.active_group = target_grp
 
         self.groups_list = groups
         self.pivot_scroll.setVisible(True)
@@ -975,6 +1128,12 @@ class PaletteWindow(FramelessWindow):
             pinned = [a for a in filtered if a.get("pinned")]
             normal = [a for a in filtered if not a.get("pinned")]
             filtered = pinned + normal
+            if self._matched_account_id:
+                for idx, a in enumerate(filtered):
+                    if a.get("id") == self._matched_account_id:
+                        if idx > 0:
+                            filtered.insert(0, filtered.pop(idx))
+                        break
 
         self.filtered_accounts = filtered
 
@@ -999,6 +1158,7 @@ class PaletteWindow(FramelessWindow):
             card.set_selected(idx == self.selected_idx and not self.manage_mode)
             card.update_code(rem)
             card.clicked_account.connect(self._copy_account)
+            card.qr_requested.connect(self._show_account_qr)
             card.edit_requested.connect(self.open_editor)
             card.pin_toggled.connect(self._toggle_pin)
             card.delete_requested.connect(self._delete_account)
@@ -1021,13 +1181,17 @@ class PaletteWindow(FramelessWindow):
         if code == "ERR":
             self._notify("Помилка генерації коду", error=True)
             return
-        if not set_clipboard_secret(code):
-            QApplication.clipboard().setText(code)
-        self._last_copied_code = code
 
-        if self.settings.get("auto_clear_clipboard", True):
-            sec = int(self.settings.get("clear_clipboard_seconds", 30))
-            self.clip_clear_timer.start(sec * 1000)
+        if learn_context_association(self.settings, self._current_ctx, str(account.get("id") or "")):
+            save_settings(self.settings)
+
+        if not auto_paste:
+            if not set_clipboard_secret(code):
+                QApplication.clipboard().setText(code)
+            self._last_copied_code = code
+            if self.settings.get("auto_clear_clipboard", True):
+                sec = int(self.settings.get("clear_clipboard_seconds", 30))
+                self.clip_clear_timer.start(sec * 1000)
 
         for card in self.cards:
             if card.account.get("id") == account.get("id"):
@@ -1035,7 +1199,12 @@ class PaletteWindow(FramelessWindow):
                 break
 
         def finish():
-            self.hide_animated(on_done=(lambda: QTimer.singleShot(60, send_ctrl_v)) if auto_paste else None)
+            if auto_paste:
+                self.hide_animated(
+                    on_done=lambda c=code: QTimer.singleShot(70, lambda: send_unicode_text(c, press_enter=True))
+                )
+            else:
+                self.hide_animated()
 
         QTimer.singleShot(110, finish)
 
@@ -1043,6 +1212,15 @@ class PaletteWindow(FramelessWindow):
         cb = QApplication.clipboard()
         if cb.text() == self._last_copied_code:
             cb.clear()
+
+    def _show_account_qr(self, account: dict) -> None:
+        try:
+            uri = build_otpauth_uri(account)
+            png_bytes = generate_qr_png_bytes(uri, size=220)
+            dlg = QRDialog(account, png_bytes, self)
+            dlg.exec()
+        except Exception as e:
+            self._notify(f"Не вдалося згенерувати QR: {e}", error=True)
 
     def _toggle_pin(self, account: dict) -> None:
         for a in self.accounts:
@@ -1249,7 +1427,8 @@ class PaletteWindow(FramelessWindow):
                     self._sync_selection()
                     return
                 if key in (Qt.Key_Return, Qt.Key_Enter):
-                    auto_paste = bool(mods & Qt.ShiftModifier)
+                    # Enter -> direct auto-type + Enter (bypassing clipboard); Shift+Enter -> copy to clipboard
+                    auto_paste = not bool(mods & Qt.ShiftModifier)
                     self._copy_account(self.filtered_accounts[self.selected_idx], auto_paste)
                     return
 
@@ -1266,28 +1445,45 @@ class PaletteWindow(FramelessWindow):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
+    def _import_file_interactive(self, path: str) -> tuple[list[dict], str]:
+        try:
+            return import_from_file(path)
+        except ImportPasswordRequiredError as err:
+            dlg = PasswordPrompt("Пароль від файлу", str(err), self)
+            if not dlg.exec():
+                return [], ""
+            pwd = dlg.password()
+            if not pwd:
+                return [], ""
+            return import_from_file(path, password=pwd)
+
     def dropEvent(self, event) -> None:
         if not event.mimeData().hasUrls():
             return
         collected: list[dict] = []
+        sources: list[str] = []
+        last_err: str = ""
         for url in event.mimeData().urls():
             path = url.toLocalFile()
             if not path or not os.path.isfile(path):
                 continue
-            ext = os.path.splitext(path)[1].lower()
             try:
-                if ext in (".2fas", ".json"):
-                    collected.extend(parse_2fas_file(path))
-                elif ext in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
-                    collected.extend(decode_qr_from_file(path))
-            except Exception:
-                pass
+                items, src = self._import_file_interactive(path)
+                if items:
+                    collected.extend(items)
+                    if src and src not in sources:
+                        sources.append(src)
+            except Exception as e:
+                last_err = str(e)
         if collected:
             added, updated = self._merge_imported_accounts(collected)
             self._rebuild_pivot()
             self._rebuild_list()
             self._adjust_window_height()
-            self._notify(f"Додано: {added}, оновлено: {updated}")
+            src_label = f" ({', '.join(sources)})" if sources else ""
+            self._notify(f"Додано: {added}, оновлено: {updated}{src_label}")
+        elif last_err:
+            self._notify(last_err, error=True)
         else:
             self._notify("Не знайдено 2FA ключів у файлі", error=True)
 
@@ -1590,11 +1786,29 @@ class PaletteWindow(FramelessWindow):
         self.show_list_page()
         self._notify(f"Додано: {added}, оновлено: {updated}")
 
+    def quick_scan_qr_from_tray(self) -> None:
+        """Scan QR code directly from screen via tray menu action."""
+        items, err = decode_qr_from_screen()
+        self.show_palette(manage=True)
+        if err:
+            self._notify(err, error=True)
+            return
+        if len(items) == 1:
+            self.open_editor(None, standalone=True)
+            self._handle_imported_items(items)
+        else:
+            added, updated = self._merge_imported_accounts(items)
+            self._rebuild_pivot()
+            self._rebuild_list()
+            self._notify(f"QR з екрану: додано {added}, оновлено {updated}")
+
     def _scan_screen(self) -> None:
+        self._suspend_purge = True
         self.hide()
         def _capture():
             items, err = decode_qr_from_screen()
             self.show()
+            self._suspend_purge = False
             self.raise_()
             self.activateWindow()
             if err:
@@ -1611,13 +1825,21 @@ class PaletteWindow(FramelessWindow):
         self._handle_imported_items(items)
 
     def _import_2fas(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Імпорт 2FAS", "", "2FAS Files (*.2fas *.json)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Імпорт 2FA ключів",
+            "",
+            "Всі підтримувані (*.sk2fa *.t2fa *.2fas *.json *.csv *.txt *.png *.jpg *.jpeg *.webp *.bmp);;Всі файли (*.*)",
+        )
         if not path:
             return
         try:
-            items = parse_2fas_file(path)
+            items, _ = self._import_file_interactive(path)
         except Exception as e:
             self._notify(f"Помилка: {e}", error=True)
+            return
+        if not items:
+            self._notify("Не знайдено 2FA ключів у файлі", error=True)
             return
         self._handle_imported_items(items)
 
@@ -1632,6 +1854,10 @@ class PaletteWindow(FramelessWindow):
         self.sw_autoclear.blockSignals(True)
         self.sw_autoclear.setChecked(bool(self.settings.get("auto_clear_clipboard", True)))
         self.sw_autoclear.blockSignals(False)
+
+        self.sw_ntp.blockSignals(True)
+        self.sw_ntp.setChecked(bool(self.settings.get("use_ntp_time", False)))
+        self.sw_ntp.blockSignals(False)
 
         self.hotkey_recorder.set_hotkey(str(self.settings.get("hotkey") or DEFAULT_HOTKEY))
 
@@ -1759,6 +1985,46 @@ class PaletteWindow(FramelessWindow):
         self.settings["auto_clear_clipboard"] = checked
         save_settings(self.settings)
 
+    def _on_ntp_toggled(self, checked: bool) -> None:
+        self.settings["use_ntp_time"] = checked
+        save_settings(self.settings)
+        if not checked:
+            set_time_offset(0.0)
+            self._notify("Використовується системний час ПК")
+            return
+        w = NtpCheckWorker(self)
+        w.checked.connect(self._on_ntp_manual_synced)
+        w.failed.connect(lambda err: self._notify(f"NTP недоступний: {err}", error=True))
+        self._track_worker(w)
+        w.start()
+
+    def _on_ntp_manual_synced(self, offset: float) -> None:
+        set_time_offset(offset)
+        self._notify(f"Час NTP синхронізовано (поправка: {offset:+.1f} с)")
+
+    def handle_startup_ntp_check(self, offset: float) -> None:
+        """Apply NTP offset if enabled, or prompt user if PC clock drifted > 5s."""
+        self.settings = load_settings()
+        if self.settings.get("use_ntp_time", False):
+            set_time_offset(offset)
+            return
+        if abs(offset) <= DRIFT_WARN_SECONDS:
+            return
+        direction = "відстає" if offset > 0 else "поспішає"
+        box = MessageBox(
+            "Розсинхронізація годинника ПК",
+            f"Системний годинник {direction} на {abs(offset):.1f} сек.\n"
+            "Через це 2FA-коди можуть не підходити.\n\n"
+            "Перейти на точний час з інтернету (NTP)?",
+            None,
+        )
+        box.yesButton.setText("Використовувати NTP")
+        box.cancelButton.setText("Залишити час ПК")
+        if box.exec():
+            self.settings["use_ntp_time"] = True
+            save_settings(self.settings)
+            set_time_offset(offset)
+
     def _import_qr_screen_from_settings(self) -> None:
         self._suspend_purge = True
         self.hide()
@@ -1782,6 +2048,55 @@ class PaletteWindow(FramelessWindow):
             return
         added, updated = self._merge_imported_accounts(items)
         self._notify(f"Додано: {added}, оновлено: {updated}")
+
+    def _selective_export(self) -> None:
+        if not self.accounts:
+            self._notify("Немає акаунтів для експорту", error=True)
+            return
+        dlg = SelectiveExportDialog(self.accounts, self)
+        if not dlg.exec():
+            return
+        chosen = dlg.selected_accounts()
+        if not chosen:
+            self._notify("Не обрано жодного ключа", error=True)
+            return
+        fmt = dlg.selected_format()
+        if fmt == "sk2fa":
+            pwd_dlg = PasswordPrompt("Пароль для бекапу", "Введи пароль шифрування", self)
+            if not pwd_dlg.exec() or not pwd_dlg.password():
+                return
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Зберегти вибірковий бекап", "shieldkey_selected.sk2fa", "ShieldKey Backup (*.sk2fa)"
+            )
+            if not path:
+                return
+            try:
+                export_encrypted_backup(path, chosen, pwd_dlg.password())
+                self._notify(f"Експортовано: {len(chosen)} (.sk2fa)")
+            except Exception as e:
+                self._notify(str(e), error=True)
+        elif fmt == "2fas":
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Зберегти у форматі 2FAS", "shieldkey_selected.2fas", "2FAS Backup (*.2fas)"
+            )
+            if not path:
+                return
+            try:
+                export_2fas_file(path, chosen)
+                self._notify(f"Експортовано: {len(chosen)} (.2fas)")
+            except Exception as e:
+                self._notify(str(e), error=True)
+        else:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Зберегти список otpauth://", "shieldkey_selected.txt", "Text URI List (*.txt)"
+            )
+            if not path:
+                return
+            try:
+                export_otpauth_txt(path, chosen)
+                self._notify(f"Експортовано: {len(chosen)} (.txt)")
+            except Exception as e:
+                self._notify(str(e), error=True)
 
     def _export_backup(self) -> None:
         if not self.accounts:
@@ -1808,29 +2123,20 @@ class PaletteWindow(FramelessWindow):
     def _import_backup(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Імпорт бекапу",
+            "Імпорт 2FA ключів",
             "",
-            "Всі бекапи (*.sk2fa *.t2fa *.2fas *.json);;Всі файли (*.*)",
+            "Всі підтримувані (*.sk2fa *.t2fa *.2fas *.json *.csv *.txt *.png *.jpg *.jpeg *.webp *.bmp);;Всі файли (*.*)",
         )
         if not path:
             return
-        ext = os.path.splitext(path)[1].lower()
         try:
-            if ext == ".2fas":
-                items = parse_2fas_file(path)
-            else:
-                dlg = PasswordPrompt("Пароль від бекапу", "Введи пароль", self)
-                if not dlg.exec():
-                    return
-                pwd = dlg.password()
-                if not pwd:
-                    return
-                items = import_encrypted_backup(path, pwd)
+            items, source = self._import_file_interactive(path)
             if not items:
-                self._notify("У файлі не знайдено 2FA ключів", error=True)
+                if source:
+                    self._notify("У файлі не знайдено 2FA ключів", error=True)
                 return
             added, updated = self._merge_imported_accounts(items)
-            self._notify(f"Додано: {added}, оновлено: {updated}")
+            self._notify(f"{source}: додано {added}, оновлено {updated}")
         except Exception as e:
             self._notify(str(e), error=True)
 
@@ -1850,7 +2156,7 @@ class PaletteWindow(FramelessWindow):
         if self.manage_mode:
             self.footer_lbl.setText("Перетягуй ⋮⋮ для порядку  •  Кидай QR / .2fas у вікно  •  Esc назад")
         else:
-            self.footer_lbl.setText("↑↓ вибір  •  Enter копіювати  •  Shift+Enter вставити  •  Esc закрити")
+            self.footer_lbl.setText("↑↓ вибір  •  Enter автовставка  •  Shift+Enter у буфер  •  Esc закрити")
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and event.position().y() < 56:

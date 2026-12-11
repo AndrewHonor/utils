@@ -94,6 +94,7 @@ class GripHandle(QWidget):
 
 class AccountCard(CardWidget):
     clicked_account = Signal(dict, bool)  # account, auto_paste
+    qr_requested = Signal(dict)
     edit_requested = Signal(dict)
     pin_toggled = Signal(dict)
     delete_requested = Signal(dict)
@@ -164,6 +165,11 @@ class AccountCard(CardWidget):
         layout.addLayout(text_col, 1)
 
         if manage_mode:
+            self.qr_btn = TransparentToolButton(FIF.QRCODE, self)
+            self.qr_btn.setFixedSize(30, 30)
+            self.qr_btn.setToolTip("Показати QR-код")
+            self.qr_btn.clicked.connect(lambda: self.qr_requested.emit(self.account))
+
             pin_icon = FIF.UNPIN if account.get("pinned") else FIF.PIN
             self.pin_btn = TransparentToolButton(pin_icon, self)
             self.pin_btn.setFixedSize(30, 30)
@@ -180,6 +186,7 @@ class AccountCard(CardWidget):
             self.del_btn.setToolTip("Видалити")
             self.del_btn.clicked.connect(lambda: self.delete_requested.emit(self.account))
 
+            layout.addWidget(self.qr_btn)
             layout.addWidget(self.pin_btn)
             layout.addWidget(self.edit_btn)
             layout.addWidget(self.del_btn)
