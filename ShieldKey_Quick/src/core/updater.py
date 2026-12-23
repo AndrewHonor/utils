@@ -15,7 +15,7 @@ from core.logger import get_logger
 
 log = get_logger("updater")
 
-APP_VERSION = "1.2.10"
+APP_VERSION = "1.2.11"
 RUNTIME_SCHEMA = 2
 GITHUB_REPO = "AndrewHonor/utils"
 GITHUB_TAG_PREFIX = "shieldkey-quick-v"
@@ -220,14 +220,14 @@ def launch_staged_update_swap(staging_dir: str) -> None:
         f'rmdir /s /q "{backup_dir}" >nul 2>&1\r\n'
         f'rmdir /s /q "{staging_dir}" >nul 2>&1\r\n'
         "sc start ShieldKeyVaultService >nul 2>&1\r\n"
-        f'start "" "{pythonw}" "{main_py}"\r\n'
+        f'start "" "{pythonw}" -I "{main_py}"\r\n'
         'del "%~f0"\r\n'
         "exit /b 0\r\n"
         ":rollback\r\n"
         f'if exist "{backup_dir}" robocopy "{backup_dir}" "{src_dir}" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'
         f'if exist "{staging_dir}" rmdir /s /q "{staging_dir}" >nul 2>&1\r\n'
         "sc start ShieldKeyVaultService >nul 2>&1\r\n"
-        f'start "" "{pythonw}" "{main_py}"\r\n'
+        f'start "" "{pythonw}" -I "{main_py}"\r\n'
         'del "%~f0"\r\n'
     )
     with open(bat_path, "w", encoding="utf-8") as f:

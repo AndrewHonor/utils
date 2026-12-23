@@ -106,7 +106,7 @@ def install_vault_service(pythonw_exe: str, vault_service_py: str) -> None:
     subprocess.run(["sc", "delete", SERVICE_NAME], creationflags=0x08000000, check=False)
     time.sleep(0.4)
 
-    bin_path = f'"{pythonw_exe}" "{vault_service_py}" --service'
+    bin_path = f'"{pythonw_exe}" -I "{vault_service_py}" --service'
     subprocess.run(
         [
             "sc",
@@ -207,7 +207,7 @@ def stop_running_app(target_dir: str) -> None:
 def set_windows_autostart(enabled: bool, pythonw_exe: str = "", main_py: str = "") -> None:
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
-            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, f'"{pythonw_exe}" "{main_py}" --silent')
+            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, f'"{pythonw_exe}" -I "{main_py}" --silent')
         else:
             try:
                 winreg.DeleteValue(key, APP_NAME)
@@ -308,10 +308,10 @@ class InstallWorker(QThread):
             self.progress.emit(80, "Створення ярликів...")
             desktop_lnk_path, start_lnk_path = get_shortcut_paths()
             if self.desktop_lnk and os.path.isdir(os.path.dirname(desktop_lnk_path)):
-                create_shortcut(desktop_lnk_path, pythonw, f'"{main_py}"', dst_src, ico_path)
+                create_shortcut(desktop_lnk_path, pythonw, f'-I "{main_py}"', dst_src, ico_path)
 
             if self.startmenu_lnk and os.path.isdir(os.path.dirname(start_lnk_path)):
-                create_shortcut(start_lnk_path, pythonw, f'"{main_py}"', dst_src, ico_path)
+                create_shortcut(start_lnk_path, pythonw, f'-I "{main_py}"', dst_src, ico_path)
 
             self.progress.emit(88, "Налаштування служби захисту (SYSTEM)...")
             vault_py = os.path.join(dst_src, "core", "vault_service.py")
@@ -521,7 +521,7 @@ class InstallerWindow(FramelessWindow):
     def _launch_and_exit(self) -> None:
         if self._installed_cmd:
             pythonw, main_py = self._installed_cmd
-            subprocess.Popen([pythonw, main_py], cwd=os.path.dirname(main_py), close_fds=True)
+            subprocess.Popen([pythonw, "-I", main_py], cwd=os.path.dirname(main_py), close_fds=True)
         self.close()
 
     def mousePressEvent(self, event) -> None:

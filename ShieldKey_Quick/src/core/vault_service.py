@@ -55,6 +55,7 @@ PIPE_UNLIMITED_INSTANCES = 255
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 ERROR_PIPE_CONNECTED = 535
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_VM_READ = 0x0010
 CRYPTPROTECT_LOCAL_MACHINE = 0x04
 
 # SCM constants
@@ -168,7 +169,66 @@ def _get_process_image_path(pid: int) -> str | None:
         kernel32.CloseHandle(hproc)
 
 
+def _read_cmdline_from_peb(pid: int) -> str | None:
+    """Fast (~0.2ms) Win32 PEB command-line read via NtQueryInformationProcess + ReadProcessMemory."""
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        return None
+    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid)
+    if not hproc:
+        return None
+    try:
+        ntdll = ctypes.windll.ntdll
+
+        class _PBI(ctypes.Structure):
+            _fields_ = [
+                ("Reserved1", ctypes.c_void_p),
+                ("PebBaseAddress", ctypes.c_void_p),
+                ("Reserved2", ctypes.c_void_p * 2),
+                ("UniqueProcessId", ctypes.c_void_p),
+                ("Reserved3", ctypes.c_void_p),
+            ]
+
+        class _UNICODE_STRING(ctypes.Structure):
+            _fields_ = [
+                ("Length", ctypes.c_ushort),
+                ("MaximumLength", ctypes.c_ushort),
+                ("Buffer", ctypes.c_void_p),
+            ]
+
+        pbi = _PBI()
+        ret_len = ctypes.wintypes.ULONG()
+        status = ntdll.NtQueryInformationProcess(hproc, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), ctypes.byref(ret_len))
+        if status != 0 or not pbi.PebBaseAddress:
+            return None
+
+        # On x64 Windows: PEB + 0x20 -> RTL_USER_PROCESS_PARAMETERS*; + 0x70 -> CommandLine (UNICODE_STRING)
+        params_ptr = ctypes.c_void_p()
+        read = ctypes.c_size_t()
+        if not kernel32.ReadProcessMemory(
+            hproc, ctypes.c_void_p(pbi.PebBaseAddress + 0x20), ctypes.byref(params_ptr), 8, ctypes.byref(read)
+        ) or not params_ptr.value:
+            return None
+
+        cmd_us = _UNICODE_STRING()
+        if not kernel32.ReadProcessMemory(
+            hproc, ctypes.c_void_p(params_ptr.value + 0x70), ctypes.byref(cmd_us), ctypes.sizeof(cmd_us), ctypes.byref(read)
+        ) or not cmd_us.Buffer or cmd_us.Length == 0 or cmd_us.Length > 32768:
+            return None
+
+        buf = ctypes.create_string_buffer(cmd_us.Length)
+        if not kernel32.ReadProcessMemory(hproc, ctypes.c_void_p(cmd_us.Buffer), buf, cmd_us.Length, ctypes.byref(read)):
+            return None
+        return buf.raw[: read.value].decode("utf-16-le", errors="ignore").strip("\x00").strip()
+    except Exception:
+        return None
+    finally:
+        kernel32.CloseHandle(hproc)
+
+
 def _get_process_cmdline(pid: int) -> str | None:
+    fast = _read_cmdline_from_peb(pid)
+    if fast:
+        return fast
     try:
         res = subprocess.run(
             [
@@ -191,6 +251,20 @@ def _get_process_cmdline(pid: int) -> str | None:
     return None
 
 
+def _split_win32_cmdline(cmdline: str) -> list[str]:
+    shell32 = ctypes.windll.shell32
+    shell32.CommandLineToArgvW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.wintypes.LPWSTR)
+    argc = ctypes.c_int()
+    argv_ptr = shell32.CommandLineToArgvW(cmdline, ctypes.byref(argc))
+    if not argv_ptr:
+        return []
+    try:
+        return [argv_ptr[i] for i in range(argc.value)]
+    finally:
+        kernel32.LocalFree(argv_ptr)
+
+
 _VERIFIED_PIDS: dict[int, int] = {}  # pid -> creation_filetime (100ns ticks)
 
 
@@ -208,7 +282,7 @@ def _get_process_create_time(pid: int) -> int:
 
 
 def verify_client_process(pid: int, install_root: str | None = None) -> bool:
-    """Verify that the connecting PID is ShieldKey_Quick running from the protected install root."""
+    """Verify that the connecting PID is ShieldKey_Quick running in isolated mode (-I) from install root."""
     if pid <= 4:
         return False
     ctime = _get_process_create_time(pid)
@@ -230,15 +304,19 @@ def verify_client_process(pid: int, install_root: str | None = None) -> bool:
     cmdline = _get_process_cmdline(pid)
     if not cmdline:
         return False
-    cmd_low = os.path.normcase(cmdline)
-    expected_main = os.path.normcase(os.path.join(root, "src", "main.py"))
-    if " -c " in cmd_low or " -m " in cmd_low:
+    argv = _split_win32_cmdline(cmdline)
+    # Require strict isolated mode: <pythonw.exe> -I <install_root>\src\main.py [--silent]
+    if len(argv) < 3 or argv[1] != "-I":
         return False
-    if expected_main in cmd_low:
-        if ctime:
-            _VERIFIED_PIDS[pid] = ctime
-        return True
-    return False
+    expected_main = os.path.normcase(os.path.abspath(os.path.join(root, "src", "main.py")))
+    if os.path.normcase(os.path.abspath(argv[2])) != expected_main:
+        return False
+    allowed_extra_flags = {"--silent"}
+    if any(arg not in allowed_extra_flags for arg in argv[3:]):
+        return False
+    if ctime:
+        _VERIFIED_PIDS[pid] = ctime
+    return True
 
 
 def _make_pipe_security_attributes() -> tuple[SECURITY_ATTRIBUTES, ctypes.c_void_p]:

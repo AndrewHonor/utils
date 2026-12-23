@@ -1,6 +1,7 @@
 import hashlib
+import winreg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 TEXT_PRIMARY = "#f8fafc"
 TEXT_SECONDARY = "#cbd5e1"
@@ -28,23 +29,47 @@ def avatar_colors_for(name: str) -> tuple[str, str]:
     return AVATAR_PALETTE[h % len(AVATAR_PALETTE)]
 
 
+def is_taskbar_light() -> bool:
+    """Return True when Windows 11 taskbar uses Light mode (SystemUsesLightTheme == 1)."""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "SystemUsesLightTheme")
+            return bool(val)
+    except OSError:
+        return False
+
+
 def create_tray_icon() -> QIcon:
+    """Create a crisp monochrome Windows 11 tray icon (shield + key) adapting to taskbar theme."""
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
 
-    p.setBrush(QColor("#14161c"))
-    p.setPen(QPen(QColor(ACCENT), 4))
-    p.drawRoundedRect(3, 3, 58, 58, 14, 14)
+    fg = QColor("#1b1b1b") if is_taskbar_light() else QColor("#f3f4f6")
+
+    # Minimalist shield outline
+    shield = QPainterPath()
+    shield.moveTo(32, 6)
+    shield.lineTo(54, 14)
+    shield.lineTo(54, 31)
+    shield.cubicTo(54, 46, 44, 54, 32, 59)
+    shield.cubicTo(20, 54, 10, 46, 10, 31)
+    shield.lineTo(10, 14)
+    shield.closeSubpath()
 
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(ACCENT), 5))
-    p.drawEllipse(14, 22, 18, 18)
-    p.setBrush(QColor(ACCENT))
-    p.setPen(Qt.NoPen)
-    p.drawRoundedRect(30, 28, 21, 6, 3, 3)
-    p.drawRoundedRect(41, 33, 5, 8, 2, 2)
-    p.drawRoundedRect(47, 33, 4, 6, 2, 2)
+    p.setPen(QPen(fg, 4.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPath(shield)
+
+    # Inner key silhouette
+    p.setPen(QPen(fg, 4.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawEllipse(25, 20, 14, 14)
+    p.drawLine(32, 34, 32, 47)
+    p.drawLine(32, 41, 38, 41)
+    p.drawLine(32, 46, 36, 46)
     p.end()
     return QIcon(pm)

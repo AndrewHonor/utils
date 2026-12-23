@@ -504,40 +504,39 @@ class PaletteWindow(FramelessWindow):
             self.activateWindow()
             return
 
-        # CRT Power-On animation (Quick Mode only)
-        self.setMinimumHeight(0)
-        self.setMaximumHeight(16777215)
-        start_rect = QRect(x, y + target_h // 2 - 2, self.width(), 4)
-        end_rect = QRect(x, y, self.width(), target_h)
+        # Modern Fluent Fade + subtle vertical slide (no geometry resize -> zero Mica flicker)
+        self.windowEffect.setMicaEffect(self.winId(), isDarkMode=isDarkTheme())
+        self.setFixedHeight(target_h)
+        start_pos = QRect(x, y + 10, self.width(), target_h).topLeft()
+        end_pos = QRect(x, y, self.width(), target_h).topLeft()
 
-        self.setGeometry(start_rect)
-        self.setWindowOpacity(0.35)
+        self.move(start_pos)
+        self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
         self.activateWindow()
 
-        anim_geo = QPropertyAnimation(self, b"geometry")
-        anim_geo.setDuration(200)
-        anim_geo.setStartValue(start_rect)
-        anim_geo.setEndValue(end_rect)
-        anim_geo.setEasingCurve(QEasingCurve.OutExpo)
+        anim_pos = QPropertyAnimation(self, b"pos")
+        anim_pos.setDuration(140)
+        anim_pos.setStartValue(start_pos)
+        anim_pos.setEndValue(end_pos)
+        anim_pos.setEasingCurve(QEasingCurve.OutCubic)
 
         anim_op = QPropertyAnimation(self, b"windowOpacity")
-        anim_op.setDuration(180)
-        anim_op.setStartValue(0.35)
+        anim_op.setDuration(130)
+        anim_op.setStartValue(0.0)
         anim_op.setEndValue(1.0)
         anim_op.setEasingCurve(QEasingCurve.OutCubic)
 
         grp = QParallelAnimationGroup(self)
-        grp.addAnimation(anim_geo)
+        grp.addAnimation(anim_pos)
         grp.addAnimation(anim_op)
-        grp.finished.connect(lambda: self.setFixedHeight(target_h))
         self._anim_group = grp
         grp.start()
         self.search_in.setFocus()
 
     def hide_animated(self, on_done=None) -> None:
-        """CRT Power-Off animation (only in Quick Mode; instant in editor/manage)."""
+        """Modern Fluent Fade-Out + subtle slide (Quick Mode only; instant in editor/manage)."""
         if not self.isVisible() or self._is_hiding:
             if on_done:
                 on_done()
@@ -553,26 +552,23 @@ class PaletteWindow(FramelessWindow):
         if self._anim_group is not None:
             self._anim_group.stop()
 
-        cur = self.geometry()
-        end_rect = QRect(cur.x(), cur.y() + cur.height() // 2 - 2, cur.width(), 4)
+        cur_pos = self.pos()
+        end_pos = QRect(cur_pos.x(), cur_pos.y() + 8, self.width(), self.height()).topLeft()
 
-        self.setMinimumHeight(0)
-        self.setMaximumHeight(16777215)
-
-        anim_geo = QPropertyAnimation(self, b"geometry")
-        anim_geo.setDuration(160)
-        anim_geo.setStartValue(cur)
-        anim_geo.setEndValue(end_rect)
-        anim_geo.setEasingCurve(QEasingCurve.InCubic)
+        anim_pos = QPropertyAnimation(self, b"pos")
+        anim_pos.setDuration(110)
+        anim_pos.setStartValue(cur_pos)
+        anim_pos.setEndValue(end_pos)
+        anim_pos.setEasingCurve(QEasingCurve.InCubic)
 
         anim_op = QPropertyAnimation(self, b"windowOpacity")
-        anim_op.setDuration(150)
+        anim_op.setDuration(110)
         anim_op.setStartValue(self.windowOpacity())
         anim_op.setEndValue(0.0)
         anim_op.setEasingCurve(QEasingCurve.InQuad)
 
         grp = QParallelAnimationGroup(self)
-        grp.addAnimation(anim_geo)
+        grp.addAnimation(anim_pos)
         grp.addAnimation(anim_op)
 
         def _finish():
@@ -664,7 +660,27 @@ class PaletteWindow(FramelessWindow):
     def _on_search_changed(self) -> None:
         self.selected_idx = 0
         self._rebuild_list()
-        self._adjust_window_height()
+
+    @staticmethod
+    def _fuzzy_score(query: str, text: str) -> int:
+        """Return match score > 0 for substring or subsequence (e.g. 'gh' -> 'GitHub'), else 0."""
+        if not query:
+            return 1
+        if query in text:
+            return 100 + (20 if text.startswith(query) else 0)
+        qi = 0
+        score = 0
+        prev_match = -2
+        for i, ch in enumerate(text):
+            if ch == query[qi]:
+                score += 10 if i == prev_match + 1 else 4
+                if i == 0 or text[i - 1] in " ._-/@:":
+                    score += 8
+                prev_match = i
+                qi += 1
+                if qi == len(query):
+                    return score
+        return 0
 
     def _rebuild_list(self) -> None:
         while self.list_layout.count():
@@ -674,19 +690,25 @@ class PaletteWindow(FramelessWindow):
         self.cards.clear()
 
         query = "" if self.manage_mode else self.search_in.text().strip().lower()
-        filtered = []
+        scored: list[tuple[int, dict]] = []
         for a in self.accounts:
             if query:
                 hay = f"{a.get('name', '')} {a.get('desc', '')} {a.get('group', '')}".lower()
-                if query not in hay:
+                sc = self._fuzzy_score(query, hay)
+                if sc <= 0:
                     continue
+                scored.append((sc, a))
             else:
                 if self.active_group == "Обране":
                     if not a.get("pinned"):
                         continue
                 elif self.active_group and (a.get("group") or "Загальне") != self.active_group:
                     continue
-            filtered.append(a)
+                scored.append((1, a))
+
+        if query:
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+        filtered = [a for _, a in scored]
 
         if not self.manage_mode:
             pinned = [a for a in filtered if a.get("pinned")]
@@ -977,6 +999,12 @@ class PaletteWindow(FramelessWindow):
             return
 
         if self.stack.currentIndex() == 0 and not self.manage_mode:
+            if (mods & Qt.ControlModifier) and Qt.Key_1 <= key <= Qt.Key_5:
+                idx = key - Qt.Key_1
+                if idx < len(self.filtered_accounts):
+                    auto_paste = not bool(mods & Qt.ShiftModifier)
+                    self._copy_account(self.filtered_accounts[idx], auto_paste)
+                    return
             if key in (Qt.Key_Left, Qt.Key_Right):
                 if self.search_in.text():
                     self.search_in.clear()
@@ -1183,10 +1211,16 @@ class PaletteWindow(FramelessWindow):
             btn.setIconSize(btn.size() * 0.72)
             btn.setToolTip(name)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(
-                "QPushButton { background: rgba(255,255,255,10); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }"
-                "QPushButton:hover { background: rgba(255,255,255,24); border-color: rgba(255,255,255,60); }"
-            )
+            if isDarkTheme():
+                btn.setStyleSheet(
+                    "QPushButton { background: rgba(255,255,255,10); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }"
+                    "QPushButton:hover { background: rgba(255,255,255,24); border-color: rgba(255,255,255,60); }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background: rgba(0,0,0,8); border: 1px solid rgba(0,0,0,18); border-radius: 8px; }"
+                    "QPushButton:hover { background: rgba(0,0,0,16); border-color: rgba(0,0,0,40); }"
+                )
             btn.clicked.connect(lambda checked=False, p=path: self._choose_icon_candidate(p))
             self.ed_icon_choices_layout.addWidget(btn)
         self.ed_icon_choices_layout.addStretch()

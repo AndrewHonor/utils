@@ -81,8 +81,6 @@ def main() -> None:
     act_qr.triggered.connect(palette.quick_scan_qr_from_tray)
     act_cfg = Action(FIF.SETTING, "Налаштування")
     act_cfg.triggered.connect(lambda: settings_win.open_window(0))
-    act_upd = Action(FIF.SYNC, f"Перевірити оновлення (v{APP_VERSION})")
-    act_upd.triggered.connect(lambda: (settings_win.open_window(2), settings_win._check_updates()))
     act_exit = Action(FIF.POWER_BUTTON, "Вихід")
     act_exit.triggered.connect(app.quit)
 
@@ -91,7 +89,6 @@ def main() -> None:
     menu.addAction(act_qr)
     menu.addSeparator()
     menu.addAction(act_cfg)
-    menu.addAction(act_upd)
     menu.addSeparator()
     menu.addAction(act_exit)
 
@@ -139,6 +136,11 @@ def main() -> None:
             if not bool(load_settings().get("hotkey_only", False)):
                 toggle_palette()
         elif reason == QSystemTrayIcon.Context:
+            # Ensure native Win11 dismiss-on-click-outside behavior for tray RoundMenu
+            try:
+                ctypes.windll.user32.SetForegroundWindow(int(palette.winId()))
+            except Exception:
+                pass
             menu.exec(QCursor.pos())
 
     tray.activated.connect(on_activated)

@@ -154,10 +154,21 @@ class SettingsWindow(FramelessWindow):
 
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 4, 0)
+        top_bar.setSpacing(2)
         top_bar.addStretch()
+        min_btn = TransparentToolButton(FIF.MINIMIZE, right)
+        min_btn.setFixedSize(32, 30)
+        min_btn.setToolTip("Згорнути")
+        min_btn.clicked.connect(self.showMinimized)
+        top_bar.addWidget(min_btn)
         close_btn = TransparentToolButton(FIF.CLOSE, right)
-        close_btn.setFixedSize(30, 30)
+        close_btn.setFixedSize(32, 30)
         close_btn.setToolTip("Закрити")
+        close_btn.setStyleSheet(
+            "TransparentToolButton { border-radius: 6px; }"
+            "TransparentToolButton:hover { background: #e81123; }"
+            "TransparentToolButton:pressed { background: #c50f1f; }"
+        )
         close_btn.clicked.connect(self.hide)
         top_bar.addWidget(close_btn)
         rv.addLayout(top_bar)
@@ -188,6 +199,7 @@ class SettingsWindow(FramelessWindow):
                 btn.lbl.setStyleSheet("background: transparent; border: none; font-weight: 400;")
 
     def open_window(self, tab_index: int = 0) -> None:
+        self.windowEffect.setMicaEffect(self.winId(), isDarkMode=isDarkTheme())
         self.settings = load_settings()
         self.sw_autostart.blockSignals(True)
         self.sw_autostart.setChecked(is_autostart_enabled())

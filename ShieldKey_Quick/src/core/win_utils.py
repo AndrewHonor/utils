@@ -194,7 +194,7 @@ def set_autostart(enabled: bool, script_path: str) -> bool:
                     pythonw = python_exe[:-10] + "pythonw.exe"
                     if os.path.exists(pythonw):
                         python_exe = pythonw
-                cmd = f'"{python_exe}" "{os.path.abspath(script_path)}" --silent'
+                cmd = f'"{python_exe}" -I "{os.path.abspath(script_path)}" --silent'
                 winreg.SetValueEx(key, APP_REG_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:
