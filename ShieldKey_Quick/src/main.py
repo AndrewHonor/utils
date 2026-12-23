@@ -1,6 +1,18 @@
 import ctypes
 import os
+import subprocess
 import sys
+
+# If launched from installed runtime without -I (e.g. legacy shortcut or v1.2.10 updater),
+# immediately re-exec in isolated mode (-I) so ShieldKeyVaultService authorizes this process.
+if not sys.flags.isolated:
+    _main_abs = os.path.abspath(__file__)
+    _root_dir = os.path.dirname(os.path.dirname(_main_abs))
+    _exe_low = os.path.normcase(os.path.abspath(sys.executable))
+    _rt_dir = os.path.normcase(os.path.abspath(os.path.join(_root_dir, "runtime")))
+    if _exe_low.startswith(_rt_dir + os.sep):
+        subprocess.Popen([sys.executable, "-I", _main_abs, *sys.argv[1:]], close_fds=True)
+        sys.exit(0)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
